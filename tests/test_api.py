@@ -1,6 +1,6 @@
 """
 CargoSense | tests/test_api.py
-Purpose: check the /predict contract end to end with the real model and faked weather and geocoding.
+Purpose: check the /predict and /predict/batch contract end to end with faked weather, routing and geocoding.
 """
 import unittest
 from datetime import date, timedelta
@@ -13,16 +13,17 @@ from core import geo_utils
 from core import route_weather
 
 BODY = {
-    "order_quantity": 1, "sales_per_customer": 50, "product_price": 10,
-    "shipping_mode": "Standard Class", "scheduled_shipping_days": 3,
+    "order_quantity": 1, "sales_per_customer": 5000, "product_price": 1000,
+    "shipping_mode": "Standard Class", "scheduled_shipping_days": 6,
     "destination_city": "Chennai", "destination_lat": 13.0827, "destination_lon": 80.2707,
 }
 
 
-def fake_weather(available=True, penalty=8.0):
+def fake_weather(available=True, penalty=8.0, road_km=None, road_hours=None):
     point = {"date": "2026-11-25", "lat": 20.0, "lon": 78.0, "precip_mm": 30.0, "wind_kmh": 20.0}
     return {
         "available": available, "reason": None if available else "OSError: down", "route_source": "osrm",
+        "road_km": road_km, "road_hours": road_hours,
         "dispatch_date": date(2026, 11, 23), "arrival_date": date(2026, 11, 26),
         "penalty_mean": penalty if available else 0.0,
         "penalty_split": {"rain": penalty, "wind": 0.0, "heat": 0.0},
@@ -32,6 +33,13 @@ def fake_weather(available=True, penalty=8.0):
     }
 
 
+def fake_options(road_km=None):
+    """What route_weather.fetch_route_options returns: one route, with or without OSRM's road distance."""
+    return lambda origin, destination, http_get=None: (
+        [{"points": [origin, destination], "distance_km": road_km, "duration_h": None}], "osrm" if road_km else "geodesic",
+    )
+
+
 class ApiTests(unittest.TestCase):
     def setUp(self):
         self.client = TestClient(api.app)
@@ -39,7 +47,7 @@ class ApiTests(unittest.TestCase):
     def post(self, **changes):
         return self.client.post("/predict", json=dict(BODY, **changes))
 
-    def test_contract_and_root_cause_split(self):
+    def test_contract_and_score_split(self):
         with mock.patch.object(route_weather, "get_route_weather", return_value=fake_weather()):
             r = self.post()
         self.assertEqual(r.status_code, 200)
@@ -47,36 +55,86 @@ class ApiTests(unittest.TestCase):
         self.assertTrue(data["weather_available"])
         self.assertEqual(data["weather_delay_penalty_pct"], 8.0)
         self.assertGreater(data["route_penalty_pct"], 0)
-        self.assertAlmostEqual(
-            data["late_delivery_risk_prob"] * 100,
-            min(data["base_risk_pct"] + 8.0 + data["route_penalty_pct"], 100.0), places=1,
-        )
-        self.assertEqual(data["market"], "Pacific Asia")
+        self.assertTrue(data["feasible"])
+        self.assertAlmostEqual(data["risk_score_pct"], min(8.0 + data["route_penalty_pct"], 95.0), places=1)
+        self.assertEqual(data["min_days"], 6)
+        self.assertEqual(data["days_short"], 0)
+        self.assertGreater(data["days_needed"], 5.0)
+        self.assertLess(data["risk_score_pct"], 100.0)
         self.assertTrue(1700 < data["distance_km"] < 1800)
+        self.assertNotIn("base_risk_pct", data)
+        self.assertNotIn("late_delivery_risk_prob", data)
+
+    def test_status_comes_from_the_score_bands(self):
+        from core import scoring
+        with mock.patch.object(route_weather, "get_route_weather", return_value=fake_weather()):
+            data = self.post().json()
+        self.assertEqual(data["status"], scoring.status_from_risk(data["risk_score_pct"]))
 
     def test_weather_unavailable_state(self):
         with mock.patch.object(route_weather, "get_route_weather", return_value=fake_weather(available=False)):
             data = self.post().json()
         self.assertFalse(data["weather_available"])
         self.assertEqual(data["weather_delay_penalty_pct"], 0.0)
-        self.assertAlmostEqual(
-            data["late_delivery_risk_prob"] * 100,
-            min(data["base_risk_pct"] + data["route_penalty_pct"], 100.0), places=1,
-        )
+        self.assertAlmostEqual(data["risk_score_pct"], data["route_penalty_pct"], places=1)
 
-    def test_hour_does_not_change_other_modes(self):
+    def test_osrm_road_distance_is_used_when_known(self):
+        with mock.patch.object(route_weather, "get_route_weather", return_value=fake_weather(road_km=2300.0, road_hours=36.0)):
+            real = self.post().json()
+        with mock.patch.object(route_weather, "get_route_weather", return_value=fake_weather()):
+            estimated = self.post().json()
+        self.assertEqual((real["road_km"], real["road_source"], real["road_hours"]), (2300.0, "osrm", 36.0))
+        self.assertEqual(estimated["road_source"], "estimated")
+        self.assertEqual(estimated["road_km"], round(estimated["distance_km"] * 1.25, 1))
+        self.assertGreater(real["days_needed"], estimated["days_needed"])
+        self.assertGreater(real["route_penalty_pct"], estimated["route_penalty_pct"])
+
+    def test_shipping_mode_changes_the_score(self):
         with mock.patch.object(route_weather, "get_route_weather", return_value=fake_weather(penalty=0.0)):
-            morning = self.post(shipping_mode="Standard Class", scheduled_shipping_days=4, dispatch_hour=9).json()
-            evening = self.post(shipping_mode="Standard Class", scheduled_shipping_days=4, dispatch_hour=15).json()
-        self.assertEqual(morning["base_risk_pct"], evening["base_risk_pct"])
-        self.assertEqual(morning["dispatch_hour"], 9)
+            standard = self.post(shipping_mode="Standard Class").json()
+            first = self.post(shipping_mode="First Class").json()
+        self.assertGreater(standard["risk_score_pct"], first["risk_score_pct"])
+        self.assertGreater(standard["days_needed"], first["days_needed"])
+        self.assertEqual(first["shipping_mode"], "First Class")
+        self.assertGreater(first["mode_km_per_day"], standard["mode_km_per_day"])
 
-    def test_hour_out_of_range_rejected(self):
-        self.assertEqual(self.post(dispatch_hour=24).status_code, 422)
+    def test_order_value_fields_do_not_change_the_score(self):
+        with mock.patch.object(route_weather, "get_route_weather", return_value=fake_weather()):
+            small = self.post(order_quantity=1, sales_per_customer=100, product_price=10).json()
+            large = self.post(order_quantity=50, sales_per_customer=90000, product_price=9000).json()
+        self.assertEqual(small["risk_score_pct"], large["risk_score_pct"])
+
+    def test_same_request_gives_the_same_answer(self):
+        with mock.patch.object(route_weather, "get_route_weather", return_value=fake_weather()):
+            first, second = self.post().json(), self.post().json()
+        self.assertEqual(first, second)
+
+    def test_a_far_hub_in_one_day_is_infeasible_not_a_number(self):
+        from core import scoring
+        with mock.patch.object(route_weather, "get_route_weather", return_value=fake_weather(penalty=0.0)):
+            data = self.post(scheduled_shipping_days=1).json()
+        self.assertFalse(data["feasible"])
+        self.assertEqual(data["status"], scoring.STATUS_INFEASIBLE)
+        self.assertEqual(data["risk_score_pct"], scoring.MAX_SCORE)
+        self.assertGreater(data["days_short"], 0)
+
+    def test_a_window_with_spare_days_reports_no_shortfall(self):
+        with mock.patch.object(route_weather, "get_route_weather", return_value=fake_weather(penalty=0.0)):
+            data = self.post(scheduled_shipping_days=10).json()
+        self.assertTrue(data["feasible"])
+        self.assertEqual(data["days_short"], 0)
+        self.assertEqual(data["route_penalty_pct"], 0.0)
+
+    def test_unknown_mode_rejected(self):
+        self.assertEqual(self.post(shipping_mode="Teleport").status_code, 422)
+
+    def test_health(self):
+        self.assertEqual(self.client.get("/health").json(), {"status": "ok"})
 
     def test_old_client_request_still_accepted(self):
         old = {k: v for k, v in BODY.items() if k not in ("destination_lat", "destination_lon")}
         old["weather_delay_penalty_pct"] = 99.0
+        old["dispatch_hour"] = 9
         with mock.patch.object(geo_utils, "geocode_destination", return_value=(13.0827, 80.2707, "in")), \
                 mock.patch.object(route_weather, "get_route_weather", return_value=fake_weather()):
             data = self.client.post("/predict", json=old).json()
@@ -109,20 +167,33 @@ HUBS = [
     {"city": "Kochi", "state": "Kerala", "lat": 9.9312, "lon": 76.2673},
 ]
 BATCH = {
-    "order_quantity": 1, "sales_per_customer": 50, "product_price": 10,
+    "order_quantity": 1, "sales_per_customer": 5000, "product_price": 1000,
     "shipping_mode": "Standard Class", "hubs": HUBS,
 }
 
 
 class BatchTests(unittest.TestCase):
-    def setUp(self):
-        self.client = TestClient(api.app)
-
     def post(self, **changes):
         return self.client.post("/predict/batch", json=dict(BATCH, **changes))
 
+    def setUp(self):
+        self.client = TestClient(api.app)
+        patch = mock.patch.object(route_weather, "fetch_route_options", side_effect=fake_options())
+        patch.start()
+        self.addCleanup(patch.stop)
+
     def patched(self, **kwargs):
         return mock.patch.object(route_weather, "get_route_weather", return_value=fake_weather(**kwargs))
+
+    def test_a_too_short_common_window_is_flagged_infeasible_per_hub(self):
+        from core import scoring
+        with self.patched(penalty=0.0):
+            data = self.post(scheduled_shipping_days=2).json()
+        by_city = {i["city"]: i["result"] for i in data["items"]}
+        self.assertTrue(by_city["Jaipur"]["feasible"])
+        self.assertFalse(by_city["Chennai"]["feasible"])
+        self.assertEqual(by_city["Chennai"]["status"], scoring.STATUS_INFEASIBLE)
+        self.assertGreater(by_city["Chennai"]["days_short"], 0)
 
     def test_one_item_per_hub_in_order(self):
         with self.patched():
@@ -150,12 +221,27 @@ class BatchTests(unittest.TestCase):
         self.assertGreater(penalties[-1], penalties[0])
 
     def test_batch_item_matches_single_predict(self):
-        single_body = dict(BODY, scheduled_shipping_days=4, dispatch_hour=10, destination_state="Tamil Nadu")
+        single_body = dict(BODY, scheduled_shipping_days=4, destination_state="Tamil Nadu")
         with self.patched():
             single = self.client.post("/predict", json=single_body).json()
-            batch = self.post(scheduled_shipping_days=4, dispatch_hour=10).json()["items"][1]["result"]
-        for key in ("late_delivery_risk_prob", "base_risk_pct", "route_penalty_pct", "status", "distance_km"):
+            batch = self.post(scheduled_shipping_days=4).json()["items"][1]["result"]
+        for key in ("risk_score_pct", "route_penalty_pct", "status", "distance_km", "road_km", "feasible", "days_needed"):
             self.assertEqual(single[key], batch[key])
+
+    def test_recommended_days_depend_on_the_shipping_mode(self):
+        with self.patched():
+            standard = self.post(shipping_mode="Standard Class").json()
+            first = self.post(shipping_mode="First Class").json()
+        for std, fst in zip(standard["items"], first["items"]):
+            self.assertGreaterEqual(std["recommended_days"], fst["recommended_days"])
+        self.assertGreater(standard["items"][1]["recommended_days"], first["items"][1]["recommended_days"])
+
+    def test_recommended_days_use_the_osrm_road_distance(self):
+        with self.patched(), mock.patch.object(route_weather, "fetch_route_options", side_effect=fake_options(road_km=3000.0)):
+            long_roads = self.post().json()
+        with self.patched():
+            estimated = self.post().json()
+        self.assertGreater(long_roads["items"][1]["recommended_days"], estimated["items"][1]["recommended_days"])
 
     def test_weather_unavailable_hub_is_flagged_not_faked(self):
         with self.patched(available=False):

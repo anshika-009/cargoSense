@@ -6,12 +6,16 @@ from pathlib import Path
 import requests
 import streamlit as st
 
-CRITICAL_THRESHOLD = 75
-MODERATE_THRESHOLD = 50
-
-STATUS_STABLE = "STABLE OPTIMAL ROUTE"
-STATUS_MODERATE = "MODERATE CAUTION ZONE"
-STATUS_CRITICAL = "CRITICAL SLA RISK"
+from core import route_penalty
+from core.scoring import (  # noqa: F401  (re-exported: the status bands live in core/scoring.py)
+    CRITICAL_THRESHOLD,
+    MODERATE_THRESHOLD,
+    STATUS_CRITICAL,
+    STATUS_INFEASIBLE,
+    STATUS_MODERATE,
+    STATUS_STABLE,
+    status_from_risk,
+)
 
 # Permanent Light Mode ("Sunrise Haze" Palette)
 BG_APP_MIX = (
@@ -53,38 +57,34 @@ STATUS_COLORS = {
     STATUS_STABLE: OK_TEXT,
     STATUS_MODERATE: MOD_TEXT,
     STATUS_CRITICAL: CRIT_TEXT,
+    STATUS_INFEASIBLE: "#881337",
 }
 
 STATUS_FILL = {
     STATUS_STABLE: "#10b981",
     STATUS_MODERATE: "#f59e0b",
     STATUS_CRITICAL: "#f43f5e",
+    STATUS_INFEASIBLE: "#881337",
 }
 
 STATUS_FILL_RGB = {
     STATUS_STABLE: [16, 185, 129],
     STATUS_MODERATE: [245, 158, 11],
     STATUS_CRITICAL: [244, 63, 94],
+    STATUS_INFEASIBLE: [136, 19, 55],
 }
 
 STATUS_TAG_CLASS = {
     STATUS_STABLE: "tag-ok",
     STATUS_MODERATE: "tag-mod",
     STATUS_CRITICAL: "tag-crit",
+    STATUS_INFEASIBLE: "tag-crit",
 }
 
 
 def svg_to_data_uri(svg_text: str) -> str:
     encoded = base64.b64encode(svg_text.encode("utf-8")).decode("utf-8")
     return f"data:image/svg+xml;base64,{encoded}"
-
-
-def status_from_risk(total_pct: float) -> str:
-    if total_pct >= CRITICAL_THRESHOLD:
-        return STATUS_CRITICAL
-    if total_pct >= MODERATE_THRESHOLD:
-        return STATUS_MODERATE
-    return STATUS_STABLE
 
 
 def show_val(value, unit: str = "") -> str:
@@ -110,47 +110,58 @@ def format_weather_condition(condition_text, precip_mm=0.0, wind_kmh=0.0) -> str
     return f"{emoji} {(condition_text or 'Variable').title()}"
 
 
-def get_terrain_profile(state_name: str, dist_km: float) -> dict:
-    state_upper = (state_name or "").upper()
-    himalayan = [
-        "HIMACHAL PRADESH", "UTTARAKHAND", "JAMMU AND KASHMIR", "LADAKH",
-        "SIKKIM", "ARUNACHAL PRADESH", "NAGALAND", "MANIPUR", "MIZORAM", "MEGHALAYA"
-    ]
-    ghats_plateau = ["KARNATAKA", "KERALA", "GOA", "MAHARASHTRA", "TELANGANA", "ANDHRA PRADESH"]
-    coastal = ["TAMIL NADU", "ODISHA", "WEST BENGAL", "GUJARAT"]
+TERRAIN_COPY = {
+    "himalayan": (
+        "Himalayan Ridge / Montane Pass",
+        "Typical for this region: steep gradients, tight switchbacks, landslide-prone stretches in heavy rain.",
+        "#f43f5e",
+    ),
+    "ghats": (
+        "Western Ghats / Deccan Plateau",
+        "Typical for this region: rolling plateau and steep ghat passes, monsoon fog.",
+        "#f59e0b",
+    ),
+    "coastal": (
+        "Coastal Plain / Estuarine Belt",
+        "Typical for this region: flat line-haul, high humidity and storm waterlogging.",
+        "#0284c7",
+    ),
+    "plains": (
+        "Indo-Gangetic / Northern Plains",
+        "Typical for this region: flat multi-lane highway, winter fog.",
+        "#10b981",
+    ),
+}
 
-    if any(h in state_upper for h in himalayan):
-        return {
-            "type": "Himalayan Ridge / Montane Pass",
-            "friction_mult": 1.75,
-            "gradient_desc": "High elevation gradient, tight switchbacks & landslide vulnerability.",
-            "color": "#f43f5e",
-        }
-    if any(g in state_upper for g in ghats_plateau):
-        return {
-            "type": "Western Ghats / Deccan Plateau",
-            "friction_mult": 1.40,
-            "gradient_desc": "Rolling plateau & steep ghat passes; monsoon fog holdover zone.",
-            "color": "#f59e0b",
-        }
-    if any(c in state_upper for c in coastal):
-        return {
-            "type": "Coastal Plain / Estuarine Belt",
-            "friction_mult": 1.25,
-            "gradient_desc": "Flat maritime line-haul; high humidity & storm waterlogging.",
-            "color": "#0284c7",
-        }
+
+def get_terrain_profile(state_name: str, dist_km: float = 0.0) -> dict:
+    """Describes the region's usual terrain. The class comes from core/route_penalty.py, the same source the
+    route penalty uses. The text is a typical description of the state group, not a forecast or a route reading."""
+    kind = route_penalty.terrain_class(state_name)
+    label, description, color = TERRAIN_COPY[kind]
     return {
-        "type": "Indo-Gangetic / Northern Plains",
-        "friction_mult": 1.05,
-        "gradient_desc": "Optimal flat multi-lane highway; seasonal winter fog friction.",
-        "color": "#10b981",
+        "kind": kind,
+        "type": label,
+        "gradient_desc": description,
+        "color": color,
+        "speed_factor": route_penalty.TERRAIN_SPEED[kind],
     }
 
 
 def generate_mitigation_action(active_status: str, payload: dict, weather_info: dict, active_hub: dict) -> str:
     precip_val = weather_info.get("precip") or 0.0
     wind_val = weather_info.get("wind") or 0.0
+    if active_status == STATUS_INFEASIBLE:
+        return (
+            '<div class="mitigation-box" style="border-left: 4px solid #881337; background: rgba(136, 19, 55, 0.14);">'
+            '<div style="font-weight: 800; text-transform: uppercase; letter-spacing: 0.8px; font-size: 11px; color: #881337; margin-bottom: 6px;">'
+            "Window Cannot Be Met"
+            "</div>"
+            '<ul style="margin: 0; padding-left: 18px; line-height: 1.5; font-size: 12.5px;">'
+            "<li>The promised window is much shorter than the days this route needs. Extend the SLA window "
+            "or switch to a faster shipping mode before releasing the order.</li>"
+            "</ul></div>"
+        )
     if active_status == STATUS_CRITICAL:
         actions = []
         if payload["shipping_mode"] in ["Standard Class", "Second Class"]:
@@ -165,7 +176,7 @@ def generate_mitigation_action(active_status: str, payload: dict, weather_info: 
             actions.append(
                 f"Expand committed SLA window from {payload['scheduled_shipping_days']}d to <strong>{payload['scheduled_shipping_days'] + 1}d</strong> to absorb corridor friction."
             )
-        if payload["sales_per_customer"] * payload["order_quantity"] >= 150:
+        if payload["sales_per_customer"] * payload["order_quantity"] >= 12000:
             actions.append(
                 "Flag as <strong>High-Value Priority</strong> for dedicated hub cross-dock bypass."
             )

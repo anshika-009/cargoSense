@@ -5,7 +5,8 @@ Input: origin and destination as (latitude, longitude), transit days and an opti
 Output: dict with the averaged penalty, rain/wind/heat split, weather averages, the worst point,
 per-route detail and an availability flag.
 Notes: routes come from OSRM (free, no key); if it fails, a straight geodesic line is used and
-flagged. Points are sampled along each route and the shipment is assumed to move at constant
+flagged. OSRM also reports each route's road distance and free-flow driving time, which are returned as
+road_km and road_hours (the first route is OSRM's best one); both are None on the geodesic fallback. Points are sampled along each route and the shipment is assumed to move at constant
 speed, so a point at fraction f of the route is reached on day dispatch + f * transit_days.
 Dispatch defaults to today and must fall inside the Open-Meteo forecast window (15 days).
 Each point-day goes through compute_weather_penalty(); points are averaged per route, then routes
@@ -89,8 +90,9 @@ def straight_line(origin, destination, steps=40):
     ]
 
 
-def fetch_routes(origin, destination, http_get=default_http_get):
-    """Returns (routes, source). Each route is a list of (lat, lon)."""
+def fetch_route_options(origin, destination, http_get=default_http_get):
+    """Returns (options, source). Each option is {"points": [(lat, lon), ...], "distance_km", "duration_h"}.
+    distance_km and duration_h are None when OSRM did not report them or on the geodesic fallback."""
     use_cache = http_get is default_http_get
     key = (round(origin[0], 3), round(origin[1], 3), round(destination[0], 3), round(destination[1], 3))
     if use_cache:
@@ -103,15 +105,28 @@ def fetch_routes(origin, destination, http_get=default_http_get):
         response = http_get(url, params, TIMEOUT_SECONDS)
         response.raise_for_status()
         payload = response.json()
-        routes = [[(lat, lon) for lon, lat in r["geometry"]["coordinates"]] for r in payload["routes"]]
-        if not routes:
+        options = []
+        for r in payload["routes"][:MAX_ROUTES]:
+            distance = r.get("distance")
+            duration = r.get("duration")
+            options.append({
+                "points": [(lat, lon) for lon, lat in r["geometry"]["coordinates"]],
+                "distance_km": round(distance / 1000.0, 1) if distance else None,
+                "duration_h": round(duration / 3600.0, 2) if duration else None,
+            })
+        if not options:
             raise ValueError("no routes")
-        routes = routes[:MAX_ROUTES]
         if use_cache:
-            cache_put("routes", key, routes)
-        return routes, "osrm"
+            cache_put("routes", key, options)
+        return options, "osrm"
     except FETCH_ERRORS:
-        return [straight_line(origin, destination)], "geodesic"
+        return [{"points": straight_line(origin, destination), "distance_km": None, "duration_h": None}], "geodesic"
+
+
+def fetch_routes(origin, destination, http_get=default_http_get):
+    """Returns (routes, source). Each route is a list of (lat, lon)."""
+    options, source = fetch_route_options(origin, destination, http_get)
+    return [o["points"] for o in options], source
 
 
 def sample_route(route, spacing_km=SPACING_KM):
@@ -191,9 +206,10 @@ def check_window(transit_days, dispatch, today):
     return arrival
 
 
-def unavailable(reason, routes_source="none"):
+def unavailable(reason, routes_source="none", road_km=None, road_hours=None):
     return {
         "available": False, "reason": reason, "route_source": routes_source,
+        "road_km": road_km, "road_hours": road_hours,
         "penalty_mean": 0.0, "penalty_split": {"rain": 0.0, "wind": 0.0, "heat": 0.0},
         "penalty_worst": 0.0, "worst_point": None, "routes": [],
         "averages": {"precip_mm": None, "wind_kmh": None, "temp_c": None},
@@ -213,11 +229,12 @@ def get_route_weather(origin, destination, transit_days, dispatch_date=None, htt
     today = today or date.today()
     dispatch = dispatch_date or today
     arrival = check_window(transit_days, dispatch, today)
-    routes, source = fetch_routes(origin, destination, http_get)
+    options, source = fetch_route_options(origin, destination, http_get)
+    road_km, road_hours = options[0]["distance_km"], options[0]["duration_h"]
     route_results = []
     try:
-        for route in routes:
-            sampled = sample_route(route)
+        for option in options:
+            sampled = sample_route(option["points"])
             daily_list = fetch_point_forecasts(
                 [p for p, _ in sampled], dispatch + timedelta(days=1), arrival, http_get
             )
@@ -234,13 +251,14 @@ def get_route_weather(origin, destination, transit_days, dispatch_date=None, htt
                 "mean": round(sum(s["penalty"] for s in scored) / len(scored), 1), "points": scored,
             })
     except FETCH_ERRORS as error:
-        result = unavailable(f"{error.__class__.__name__}: {error}", source)
+        result = unavailable(f"{error.__class__.__name__}: {error}", source, road_km, road_hours)
         result.update(dispatch_date=dispatch, arrival_date=arrival)
         return result
     points, split = summarise(route_results)
     worst = max(points, key=lambda s: s["penalty"])
     return {
         "available": True, "reason": None, "route_source": source,
+        "road_km": road_km, "road_hours": road_hours,
         "dispatch_date": dispatch, "arrival_date": arrival,
         "penalty_mean": round(sum(r["mean"] for r in route_results) / len(route_results), 1),
         "penalty_split": split,

@@ -1,12 +1,8 @@
 fastapi>=0.100
 uvicorn>=0.23
 pydantic>=2.0
-xgboost
-scikit-learn
-pandas
-numpy
-joblib
 streamlit>=1.36
+pandas
 pydeck
 requests
 geopy

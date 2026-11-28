@@ -1,0 +1,6 @@
+# Only for retraining or experimenting with the ML model in ml/. The app and the API do not need these.
+-r requirements.txt
+xgboost
+scikit-learn
+numpy
+joblib

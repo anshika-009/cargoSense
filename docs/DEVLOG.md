@@ -316,7 +316,7 @@ A record of what we built, why, and what we rejected, organised by feature. With
 
 - Stay on Streamlit.
 - Live demo from a local run, with a recorded backup. No hosting.
-- All money in USD end to end.
+- All money in INR end to end (changed from USD on 2026-11-28).
 - Delhi is the single origin hub.
 - Market and order region are backend-only and never shown in the UI.
 - Out of scope for now: batch upload, route optimisation, "what-if" suggestions, multiple hubs, deployment.
@@ -330,3 +330,35 @@ A record of what we built, why, and what we rejected, organised by feature. With
 3. Decide what to do with Same Day for inter-state use (the dashboard cannot score it) and how to treat scheduled-days values the model never saw.
 4. Repo cleanup: root README, rename SmartFreight, pin requirements, `.gitignore`, UTF-8 `training_output.txt`, theme toggle, emojis, comments, `AGENTS.md`.
 5. Rehearse the demo and record a backup video.
+
+---
+
+## 13. Scoring rebuild: no ML base risk
+
+**What:** removed the XGBoost base risk from the score. The score is now route penalty + weather penalty, in points. New `core/shipping_modes.py` (per-mode km/day and handling days) and `core/scoring.py` (the one definition of the score and the status bands: Moderate from 25, Critical from 50). `core/route_penalty.py` now takes the shipping mode and the OSRM road distance; `core/route_weather.py` returns `road_km` and `road_hours` from OSRM. `api/main.py` no longer loads the model; the response has `risk_score_pct`, `road_km`, `road_hours`, `road_source` and the mode fields, and drops `base_risk_pct`, `late_delivery_risk_prob`, `market` and `dispatch_hour`. The dashboard shows points, road distance, the speed the window needs against the mode's speed, and a sidebar listing the rules. Money is in INR. The terrain banner and the route penalty read one terrain source (`core/route_penalty.py`), and the banner now says "typical for this region" with the terrain points instead of a friction multiplier. `requirements.txt` no longer needs XGBoost or scikit-learn (`requirements-ml.txt` keeps them for `ml/`).
+
+**Why:** the model was trained on DataCo (not Indian) orders. In that data each shipping mode has one scheduled-day count and the order hour matters only for Same Day, so the model mostly looked up the mode and added a flat ~40% to every hub. It could not see the destination, so it said nothing about Indian corridors. A rule-based score built from road distance, the promised window, the mode and terrain at least varies for the right reasons and can be explained line by line.
+
+**Alternatives considered:**
+
+- Keep the model as a hidden prior: rejected, because it added the same amount everywhere and made the score look more validated than it is.
+- Feed the user's days into the model: rejected. The model only saw days tied one-to-one to the mode, so other combinations are extrapolation.
+- Chase DataCo accuracy (other write-ups report 0.84 to 0.99 ROC-AUC): rejected. The 0.99 figures lean on actual shipping days, which are unknown before dispatch.
+
+**Log:**
+
+- 2026-11-29 (redesign, supersedes the fix below): the score is now built from days instead of speed points. `core/route_penalty.py` computes days needed = handling days + road km ÷ (mode km/day × terrain speed factor), then coverage = promised days ÷ days needed. Coverage of 1.25 or more scores 0, 1.0 scores 25 (Moderate), 0.85 scores 45 and 0.7 scores 70; below 0.7 the window is Infeasible (new status `INFEASIBLE WINDOW`, score pinned at 95, shown as the word Infeasible, not a number). Terrain is no longer an add-on: Himalayan 70%, Ghats 85%, Coastal 95% of normal speed, eased in over 800 km. Handling days were cut (Standard 0.5, Second 0.4, First 0.3, Same Day 0.1) because 1.0 made any one-day window look impossible. Scores stop at 95 and the dashboard shows a percentage tagged "estimate". The API returns `days_needed`, `min_days`, `days_short`, `coverage`, `feasible` and `terrain_speed_factor` and drops `route_slack_pct`, `route_terrain_pct` and `required_km_per_day`. The corridor page lost the "recommended days per hub" option: it uses only the console window and shows Days needed (with days short or spare and a comfortable window) per hub. The transit-window slider now goes to 10 days because far hubs need 8 to 10 by Standard Class. The API still accepts a missing window and then uses `recommended_days()` (needed days with 25% to spare).
+- 2026-11-28 (fix, same day, superseded): the first version capped the route penalty at 25 and weather at 25, so no score could pass 50 and a 1-day window to Thiruvananthapuram only read "moderate". The window penalty is now on a 0 to 100 scale by how much of the mode's speed the window needs (0 up to 60%, 10 at 80%, 35 at 100%, 75 at 150%, 100 from 200%), the sum is capped at 100, and the bands are Moderate 25 and Critical 50. Handling days can take at most 40% of the window, so a short hop in one day is not treated as impossible. Recommended days are now the shortest window that needs at most 80% of the mode's speed (Standard Class: Jaipur 2, Chennai 8, Thiruvananthapuram 9). The Network Scan card and the table now say that, before a scan, the table is route-only (no weather, estimated road distance), and a finished scan reports how many hubs weather changed.
+- 2026-11-28: Implemented as described. The pure-Python tests (route penalty, scoring, route weather, weather penalty and utils) pass here; the API, network-scan and dashboard tests were updated but not run in the build environment (FastAPI and Streamlit were not installed), so run the full suite locally.
+
+**Open:**
+
+- Every constant (mode speeds and handling days, 1.25 road factor, slack and terrain points, status bands) is an assumption. Calibrate them from logged Indian deliveries once those exist; until then label the score as an index.
+- The coverage curve (1.25 / 1.0 / 0.85 / 0.7), the 0.7 infeasible cut-off and the 25 and 50 bands are assumptions. Review them against the first real shipments. Weather alone (max 25) can never reach Critical; only a tight window, with or without bad weather, can.
+- "Days needed" is only as good as the mode speeds, handling days and terrain factors, which are all assumptions. Replace them with OSRM driving time and logged deliveries when possible.
+- Weather adds very little in dry months, so a scan changes few numbers outside the monsoon. The weather bands start at 2.5 mm of rain and 39 km/h of wind; consider smoother scoring and a heavier worst-segment weight.
+- Same Day still cannot cover long corridors; consider restricting it by distance.
+- Not yet built: elevation-based terrain, a monsoon and fog calendar factor, best-dispatch-date search, editable SLA rate and expedite cost, a prediction log with outcomes, server-side saved scans.
+- Old README sections and the example JSON still describe the model-based design.
+- `tests/test_features.py` and `tests/test_model_days.py` test the ML code and need `requirements-ml.txt`.
+
