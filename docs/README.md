@@ -4,28 +4,31 @@
 
 CargoSense scores each shipment's chance of arriving late _before dispatch_, so operators can act before an SLA breach occurs. Most logistics dashboards report a delay after the SLA is already missed. CargoSense moves that to proactive risk scoring.
 
-An XGBoost model trained on the DataCo Smart Supply Chain dataset is served through a FastAPI endpoint and shown in a Streamlit dashboard. The scope is inter-state transfers of goods from the Delhi hub.
+A rule-based risk score is served through a FastAPI endpoint and shown in a Streamlit dashboard. The scope is inter-state road transfers of goods from the Delhi hub.
+
+> **Scoring change (2026-11-28).** The XGBoost base risk has been removed from the score. It was trained on DataCo orders that are not Indian, never saw the destination, and added the same flat amount to every hub. The estimate is now built from **days needed versus days promised, plus a weather penalty** (it is a planning estimate, not a measured probability of being late). Days needed = handling days + OSRM road distance ÷ (the shipping mode's speed × a terrain factor that slows hill and ghat routes) (`core/shipping_modes.py`, `core/route_penalty.py`). Coverage (promised ÷ needed) of 1.25 or more adds no risk, exactly enough days is Moderate, and a window far shorter than needed (coverage below 0.7) is labelled **Infeasible** instead of given a percentage. Scores stop at 95. The corridor page uses only your console transit window and shows days needed and days short or spare for each hub. The ML code, trained files and metrics stay in `ml/` and `models/` for reference and are not used by the API or the dashboard. All penalty values are team-chosen assumptions, not learned or validated. Sections below that mention the model, base risk, `Market`, the dispatch hour or USD describe the earlier design and are out of date until they are rewritten; `api/main.py` is the source of truth for the request and response fields.
 
 ## Features
 
 - **Decoupled architecture:** the FastAPI backend (`POST /predict`) is independent of the Streamlit UI, with strict Pydantic request and response schemas.
 - **Route weather:** the API fetches road routes (OSRM), samples points along each route, dates each point by spreading the route evenly over the scheduled transit days, and takes the Open-Meteo forecast for each point and day. Each point-day gets a rule-based penalty, averaged per route and then across routes. The worst point is reported too.
-- **Dispatch date and time:** the weather window starts on a chosen dispatch date (default today) and must end within 15 days from today, the forecast range. The dispatch hour feeds the model's same-day order hour feature.
-- **Root-cause attribution:** risk is split into the model's base risk and a weather delay penalty (shown as +X%), with the penalty split into rain, wind and heat.
-- **Geospatial mapping:** the API geocodes the destination with Geopy (Nominatim) when coordinates are not sent, computes geodesic distance from the Delhi HQ hub, and maps the country to the model's `Market` value. `Market` is backend-only and never shown; every Indian destination maps to Pacific Asia.
+- **Dispatch date and time:** the weather window starts on a chosen dispatch date (default today) and must end within 15 days from today, the forecast range. The dispatch hour no longer exists: only Same Day orders used it, and the model has been removed from the score.
+- **Root-cause attribution:** the score is split into a route penalty (window and terrain) and a weather penalty (rain, wind and heat), each shown in points.
+- **Geospatial mapping:** the API geocodes the destination with Geopy (Nominatim) when coordinates are not sent, and computes the geodesic distance from the Delhi HQ hub. The road distance and driving time come from OSRM when it answers; otherwise the road distance is estimated as geodesic x 1.25 and the response says so (`road_source`).
 - **Physical feasibility checks:** zero-day transit is rejected in both the UI and the API, as are dispatch dates in the past and arrivals beyond the forecast range.
 - **Weather unavailable state:** if a forecast cannot be fetched, the penalty is 0, `weather_available` is `false` and the dashboard says so. No weather values are invented, and there is no offline fallback.
-- **Network scan:** the Network Corridor Intelligence page has a "Run Network Scan" button that scores every hub through `POST /predict/batch`, each with its own route weather, route penalty and model score. Without a scan, hubs other than the live route use a weather-free estimate.
-- **Operational dashboard:** two pages, a Pre-Dispatch Risk Simulator with a 3D route map, and Network Corridor Intelligence with the model's real test metrics. Status badges: `STABLE OPTIMAL ROUTE`, `MODERATE CAUTION ZONE`, `CRITICAL SLA RISK`.
+- **Network scan:** the Network Corridor Intelligence page has a "Run Network Scan" button that scores every hub through `POST /predict/batch`, each with its own route weather and route penalty. Without a scan, hubs other than the live route show the route penalty alone, without weather.
+- **Operational dashboard:** two pages, a Pre-Dispatch Risk Simulator with a 3D route map, and Network Corridor Intelligence, with a sidebar that lists the scoring rules and constants. Status badges: `STABLE OPTIMAL ROUTE`, `MODERATE CAUTION ZONE`, `CRITICAL SLA RISK`.
 
 ## How It Works
 
 ```
 Streamlit input -> POST /predict -> Pydantic validation
-   -> Geopy (coordinates if missing, distance, Market)
-   -> OSRM routes -> sampled points -> Open-Meteo forecast per point and day -> weather penalty
-   -> encode + reindex -> XGBoost base risk
-   -> PredictResponse (base risk, penalty split, weather values, status) -> dashboard
+   -> Geopy (coordinates if missing, straight-line distance)
+   -> OSRM routes (road distance, driving time) -> sampled points -> Open-Meteo forecast per point and day -> weather penalty
+   -> route penalty (road km vs promised days for the shipping mode, plus terrain)
+   -> risk score = route penalty + weather penalty -> status band
+   -> PredictResponse (score, penalty splits, road distance, weather values, status) -> dashboard
 ```
 
 ## Tech Stack
@@ -33,14 +36,14 @@ Streamlit input -> POST /predict -> Pydantic validation
 | Layer                  | Technology                           |
 | ---------------------- | ------------------------------------ |
 | Language               | Python 3.9+                          |
-| Model                  | XGBoost (`XGBClassifier`)            |
-| Data                   | pandas, NumPy, scikit-learn          |
+| Scoring                | Rules in `core/` (no ML in the score) |
+| Data                   | pandas                               |
 | API                    | FastAPI, Pydantic                    |
 | Dashboard              | Streamlit                            |
 | Geocoding and distance | Geopy (Nominatim), geodesic distance |
 | Routing                | OSRM public server (free, no key)    |
 | Weather                | Open-Meteo API                       |
-| Model storage          | pickle (`.pkl`)                      |
+| ML (reference only)    | XGBoost, scikit-learn (`requirements-ml.txt`) |
 
 ## Project Structure
 
@@ -171,7 +174,7 @@ The API computes the weather penalty itself. A client-supplied `weather_delay_pe
 
 ### Network scan: `POST /predict/batch`
 
-Scores many destinations in one call, each through the same pipeline as `/predict` (route weather, route penalty, model). Shipment fields are sent once; each hub needs `city`, `lat` and `lon` (and optionally `state`). Up to 60 hubs per call.
+Scores many destinations in one call, each through the same pipeline as `/predict` (route weather, route penalty). Shipment fields are sent once; each hub needs `city`, `lat` and `lon` (and optionally `state`). Up to 60 hubs per call.
 
 ```json
 {

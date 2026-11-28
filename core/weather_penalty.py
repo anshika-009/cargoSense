@@ -5,9 +5,9 @@ Input: daily precipitation (mm), max wind (km/h), optional max temperature (C),
 optional precipitation probability (0 to 100).
 Output: dict with rain, wind, heat and total points. Total is capped at MAX_PENALTY.
 Notes: rain bands follow the IMD daily rainfall categories, wind bands follow the Beaufort
-scale. The point values are team-chosen heuristics, not learned or validated. The model
-never sees weather. Tune only the constants below.
-Used by: the API, before the penalty is added to the model's base risk.
+scale. The point values are team-chosen heuristics, not learned or validated. Tune only the
+constants below.
+Used by: route_weather.py; the API adds the result to the route penalty.
 """
 
 RAIN_BANDS_MM = [(204.5, 20.0), (115.6, 15.0), (64.5, 10.0), (15.6, 5.0), (2.5, 2.0)]

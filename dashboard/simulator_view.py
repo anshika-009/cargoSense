@@ -2,7 +2,7 @@ from datetime import date, datetime, timedelta
 import pandas as pd
 import streamlit as st
 
-from dashboard.api_client import run_and_store_assessment
+from dashboard.api_client import MAX_WINDOW_DAYS, run_and_store_assessment
 from dashboard.map import get_map_deck
 from core.states_cities import ORIGIN_HUB, get_all_city_records
 from dashboard.theme import (
@@ -19,7 +19,6 @@ from dashboard.theme import (
     generate_mitigation_action,
     get_terrain_profile,
     show_val,
-    status_from_risk,
 )
 from core.weather_utils import condition_label
 
@@ -44,8 +43,7 @@ def render_shipment_summary_card(
             f'<span class="tag-mod">Awaiting Selection</span>'
             f'</div>'
             f'<div class="left-summary-route" style="color: {TEXT_SUB};">From {ORIGIN_HUB} → Select Destination</div>'
-            f'<div class="left-stat-row"><span class="left-stat-label">ML Total Risk</span><span class="left-stat-val">--</span></div>'
-            f'<div class="left-stat-row"><span class="left-stat-label">ML Base Risk</span><span class="left-stat-val">--</span></div>'
+            f'<div class="left-stat-row"><span class="left-stat-label">Delay Risk (estimate)</span><span class="left-stat-val">--</span></div>'
             f'<div class="left-stat-row"><span class="left-stat-label">Weather Penalty (route avg)</span><span class="left-stat-val">--</span></div>'
             f'<div class="left-stat-row"><span class="left-stat-label">Penalty Split</span><span class="left-stat-val">--</span></div>'
             f'<div class="left-stat-row"><span class="left-stat-label">Route Distance</span><span class="left-stat-val">--</span></div>'
@@ -82,32 +80,31 @@ def render_shipment_summary_card(
             )
         else:
             st.warning(
-                "Route weather is unavailable. No weather penalty is applied, so the risk shown is the model's base risk only."
+                "Route weather is unavailable. No weather penalty is applied, so the score shown is the route penalty only."
             )
 
     if current_pred:
-        active_total_pct = round(current_pred["late_delivery_risk_prob"] * 100.0, 1)
-        base_pct_val = round(current_pred["base_risk_pct"], 1)
-        active_status = status_from_risk(active_total_pct)
-        total_display = f"{active_total_pct:.1f}%"
-        base_display = f"{base_pct_val:.1f}%"
+        active_total_pct = round(current_pred["risk_score_pct"], 1)
+        active_status = current_pred["status"]
+        total_display = "Infeasible" if not current_pred["feasible"] else f"{active_total_pct:.0f}% (estimate)"
         total_color = STATUS_COLORS[active_status]
         status_badge = f'<span class="{STATUS_TAG_CLASS[active_status]}">{active_status}</span>'
     else:
         active_status = STATUS_MODERATE
         total_display = "Pending"
-        base_display = "Pending"
         total_color = TEXT_SUB
         status_badge = '<span class="tag-mod">READY TO SCORE</span>'
 
     if current_pred:
         arrival_text = date.fromisoformat(str(current_pred["weather_arrival_date"])).strftime("%d %b %Y")
         window_text = f'{date.fromisoformat(str(current_pred["weather_dispatch_date"])).strftime("%d %b")} to {arrival_text}'
-        route_km = current_pred["distance_km"]
+        route_km = current_pred["road_km"]
+        route_note = "road, OSRM" if current_pred["road_source"] == "osrm" else "road, estimated"
     else:
         arrival_text = (dispatch + timedelta(days=int(current_days))).strftime("%d %b %Y")
         window_text = f'{dispatch.strftime("%d %b")} to {arrival_text}'
         route_km = active_hub_rec["dist"]
+        route_note = "straight line"
 
     weather_display = format_weather_condition(
         weather_info["condition"], weather_info["precip"], weather_info["wind"]
@@ -115,32 +112,44 @@ def render_shipment_summary_card(
     if current_pred and weather_info["available"]:
         worst_text = (
             f'{route_values["worst_date"]} near {route_values["worst_lat"]:.1f}, {route_values["worst_lon"]:.1f}'
-            f' (+{current_pred["weather_worst_penalty_pct"]:.1f}%)'
+            f' (+{current_pred["weather_worst_penalty_pct"]:.1f} pts)'
         )
         avg_text = f'{show_val(route_values["precip_mm_avg"], " mm")} · {show_val(route_values["wind_kmh_avg"], " km/h")}'
         temp_text = show_val(route_values["temp_c_avg"], " °C")
     else:
         worst_text = avg_text = temp_text = "n/a"
-    penalty_text = "Unavailable" if (current_pred and not weather_info["available"]) else f"+{weather_pct:.1f}%"
-    route_penalty_text = (
-        f"+{current_pred.get('route_penalty_pct', 0.0):.1f}% "
-        f"(slack {current_pred.get('route_slack_pct', 0.0):.1f} · terrain {current_pred.get('route_terrain_pct', 0.0):.1f})"
-        if current_pred else "--"
-    )
+    penalty_text = "Unavailable" if (current_pred and not weather_info["available"]) else f"+{weather_pct:.1f} pts"
+    route_penalty_text = "--"
+    days_text = "--"
+    if current_pred:
+        if current_pred["feasible"]:
+            route_penalty_text = f"+{current_pred['route_penalty_pct']:.0f} pts"
+        else:
+            route_penalty_text = "Infeasible"
+        if current_pred["days_short"] > 0:
+            days_text = (
+                f"{current_pred['min_days']} d needed · {current_pred['days_short']} d short of your {current_days} d"
+            )
+        else:
+            spare = current_days - current_pred["min_days"]
+            days_text = f"{current_pred['min_days']} d needed · {spare} d to spare" if spare else f"{current_pred['min_days']} d needed · no spare"
+
+    mode_text = current_mode
 
     terrain_info = get_terrain_profile(active_hub_rec["state"], active_hub_rec["dist"])
 
     terrain_html = ""
     if current_pred:
-        pct_width = int(min((terrain_info["friction_mult"] / 2.0) * 100.0, 100.0))
+        speed_pct = current_pred["terrain_speed_factor"] * 100.0
+        pct_width = int(min(speed_pct, 100.0))
         terrain_html = (
             '<div class="terrain-box">'
             '<div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">'
-            f'<strong>Topology:</strong> <span>{terrain_info["type"]}</span>'
+            f'<strong>Region terrain:</strong> <span>{terrain_info["type"]}</span>'
             "</div>"
             f'<div style="font-size:11.5px; color:{TEXT_SUB}; margin-bottom:6px;">{terrain_info["gradient_desc"]}</div>'
             '<div style="display:flex; align-items:center; font-size:11.5px;">'
-            f'<span style="font-weight:700;">Corridor Friction: {terrain_info["friction_mult"]:.2f}×</span>'
+            f'<span style="font-weight:700;">Terrain speed on this route: {speed_pct:.0f}% of normal</span>'
             f'<span class="mini-bar" style="width:90px; margin-left:10px;"><div style="width:{pct_width}%; background:{terrain_info["color"]};"></div></span>'
             "</div></div>"
         )
@@ -148,12 +157,12 @@ def render_shipment_summary_card(
     what_if_html = ""
     if current_pred and current_what_if:
         delta_sign = "+" if current_what_if["diff_pct"] > 0 else ""
+        before = "infeasible" if not current_pred["feasible"] else f"{active_total_pct:.0f}%"
+        after = "still infeasible" if not current_what_if["next_feasible"] else f'{current_what_if["next_total_pct"]:.0f}%'
         what_if_html = (
             '<div class="whatif-box">'
             f'<strong>What-If (+1 Transit Day → {current_what_if["next_days"]}d):</strong> '
-            f'Projected risk moves from <strong>{active_total_pct:.1f}%</strong> to '
-            f'<strong>{current_what_if["next_total_pct"]:.1f}%</strong> '
-            f'({delta_sign}{current_what_if["diff_pct"]:.1f}%).'
+            f'Estimated delay risk moves from <strong>{before}</strong> to <strong>{after}</strong>.'
             "</div>"
         )
 
@@ -177,13 +186,13 @@ def render_shipment_summary_card(
         f'<div class="left-summary-route">'
         f'Delhi HQ → {active_hub_rec["city"]}, {active_hub_rec["state"]} · {current_days}d window'
         f'</div>'
-        f'<div class="left-stat-row"><span class="left-stat-label">ML Total Risk</span><span class="left-stat-val" style="color: {total_color};">{total_display}</span></div>'
-        f'<div class="left-stat-row"><span class="left-stat-label">ML Base Risk</span><span class="left-stat-val">{base_display}</span></div>'
+        f'<div class="left-stat-row"><span class="left-stat-label">Delay Risk (estimate)</span><span class="left-stat-val" style="color: {total_color};">{total_display}</span></div>'
         f'<div class="left-stat-row"><span class="left-stat-label">Weather Penalty (route avg)</span><span class="left-stat-val" style="color: {CRIT_TEXT if weather_pct > 0 else TEXT_MAIN};">{penalty_text}</span></div>'
-        f'<div class="left-stat-row"><span class="left-stat-label">Route Penalty (distance + terrain)</span><span class="left-stat-val">{route_penalty_text}</span></div>'
+        f'<div class="left-stat-row"><span class="left-stat-label">Window Risk</span><span class="left-stat-val">{route_penalty_text}</span></div>'
+        f'<div class="left-stat-row"><span class="left-stat-label">Days Needed</span><span class="left-stat-val">{days_text}</span></div>'
         f'<div class="left-stat-row"><span class="left-stat-label">Penalty Split</span><span class="left-stat-val">{weather_note}</span></div>'
-        f'<div class="left-stat-row"><span class="left-stat-label">Route Distance</span><span class="left-stat-val">{route_km:,.0f} km</span></div>'
-        f'<div class="left-stat-row"><span class="left-stat-label">Shipping Mode</span><span class="left-stat-val">{current_mode}</span></div>'
+        f'<div class="left-stat-row"><span class="left-stat-label">Route Distance</span><span class="left-stat-val">{route_km:,.0f} km ({route_note})</span></div>'
+        f'<div class="left-stat-row"><span class="left-stat-label">Shipping Mode</span><span class="left-stat-val">{mode_text}</span></div>'
         f'<div class="left-stat-row"><span class="left-stat-label">Weather Window</span><span class="left-stat-val">{window_text}</span></div>'
         f'<div class="left-stat-row"><span class="left-stat-label">Worst Conditions</span><span class="left-stat-val">{weather_display}</span></div>'
         f'<div class="left-stat-row"><span class="left-stat-label">Worst Segment</span><span class="left-stat-val">{worst_text}</span></div>'
@@ -226,7 +235,7 @@ def render_shipment_summary_card(
                 )
                 st.rerun()
 
-        if current_days < 6:
+        if current_days < MAX_WINDOW_DAYS:
             if st.button("Add +1 Transit Day & Re-Score", use_container_width=True):
                 next_d = current_days + 1
                 st.session_state["pending_days_update"] = next_d
@@ -248,19 +257,21 @@ def render_shipment_summary_card(
             "origin_hub": ORIGIN_HUB,
             "destination_city": active_hub_rec["city"],
             "destination_state": active_hub_rec["state"],
-            "distance_km": route_km,
+            "road_distance_km": route_km,
             "dispatch_date": dispatch.isoformat(),
             "weather_available": weather_info["available"],
             "terrain_type": terrain_info["type"],
-            "friction_multiplier": terrain_info["friction_mult"],
+            "terrain_speed_pct": round(current_pred["terrain_speed_factor"] * 100.0),
+            "days_needed": current_pred["days_needed"],
+            "window_feasible": current_pred["feasible"],
             "shipping_mode": current_mode,
             "scheduled_transit_days": current_days,
             "order_quantity": order_quantity,
-            "sales_per_customer_usd": sales_per_customer,
-            "total_order_value_usd": round(sales_per_customer * order_quantity, 2),
-            "ml_base_risk_pct": base_pct_val,
-            "weather_penalty_pct": weather_pct,
-            "total_risk_pct": active_total_pct,
+            "sales_per_customer_inr": sales_per_customer,
+            "total_order_value_inr": round(sales_per_customer * order_quantity, 2),
+            "window_risk_pts": current_pred["route_penalty_pct"],
+            "weather_penalty_pts": weather_pct,
+            "delay_risk_estimate_pct": "infeasible" if not current_pred["feasible"] else active_total_pct,
             "sla_risk_status": active_status,
             "gate_release_authorization": (
                 "AUTHORIZED" if active_status == STATUS_STABLE else "PRIORITY CLEARANCE REQUIRED"

@@ -11,6 +11,9 @@ SCAN_CHUNK = 6
 SCAN_TIMEOUT_SECONDS = 120
 
 
+MAX_WINDOW_DAYS = 10  # the largest window the dashboard slider offers
+
+
 def validate_inputs(order_quantity, scheduled_shipping_days, sales_per_customer, product_price, dispatch_date):
     errors = []
     today = date.today()
@@ -19,9 +22,9 @@ def validate_inputs(order_quantity, scheduled_shipping_days, sales_per_customer,
     if scheduled_shipping_days < 1:
         errors.append("Scheduled transit days must be at least 1.")
     if sales_per_customer < 0:
-        errors.append("Sales per customer (USD) cannot be negative.")
+        errors.append("Sales per customer (INR) cannot be negative.")
     if product_price < 0:
-        errors.append("Product price (USD) cannot be negative.")
+        errors.append("Product price (INR) cannot be negative.")
     if dispatch_date < today:
         errors.append("Dispatch date cannot be in the past.")
     elif (dispatch_date + timedelta(days=scheduled_shipping_days) - today).days > FORECAST_HORIZON_DAYS:
@@ -68,15 +71,16 @@ def get_prediction(payload):
 
 
 def get_plus_one_day_what_if(payload, current_total_pct):
-    if payload["scheduled_shipping_days"] >= 6:
+    if payload["scheduled_shipping_days"] >= MAX_WINDOW_DAYS:
         return None
     next_days = payload["scheduled_shipping_days"] + 1
     next_pred, error = get_prediction(dict(payload, scheduled_shipping_days=next_days))
     if error:
         return None
-    next_total_pct = round(next_pred["late_delivery_risk_prob"] * 100.0, 1)
+    next_total_pct = round(next_pred["risk_score_pct"], 1)
     return {
         "next_days": next_days,
+        "next_feasible": next_pred["feasible"],
         "next_total_pct": next_total_pct,
         "diff_pct": round(next_total_pct - current_total_pct, 1),
     }
@@ -100,7 +104,7 @@ def run_and_store_assessment(hub_rec, qty, sales, price, mode, days, dispatch):
         if error:
             st.error(error)
             return
-        total_pct_val = round(pred_result["late_delivery_risk_prob"] * 100.0, 1)
+        total_pct_val = round(pred_result["risk_score_pct"], 1)
         what_if_result = get_plus_one_day_what_if(current_payload, total_pct_val)
     st.session_state["prediction"] = {
         "payload": current_payload,

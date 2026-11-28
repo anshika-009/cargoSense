@@ -4,7 +4,7 @@ from datetime import date, timedelta
 import streamlit as st
 
 from dashboard.api_client import build_payload, run_and_store_assessment
-from dashboard.corridor import render_corridor_intelligence, render_model_sidebar
+from dashboard.corridor import render_corridor_intelligence, render_method_sidebar
 from core.route_weather import FORECAST_HORIZON_DAYS
 from dashboard.simulator_view import render_simulator_page
 from core.states_cities import INDIA_STATES_CITIES, ORIGIN_HUB, get_hub_record
@@ -72,7 +72,7 @@ with st.container(border=True, key="console"):
         committed_days = st.slider(
             "Transit Window (Days)",
             1,
-            6,
+            10,
             3,
             key="committed_days_input",
         )
@@ -81,9 +81,9 @@ with st.container(border=True, key="console"):
     with c_qty:
         order_quantity = st.number_input("Quantity", min_value=1, value=1, step=1)
     with c_sales:
-        sales_per_customer = st.number_input("Sales (USD)", min_value=0.0, value=50.0, step=1.0)
+        sales_per_customer = st.number_input("Sales (₹)", min_value=0.0, value=5000.0, step=100.0)
     with c_price:
-        product_price = st.number_input("Price (USD)", min_value=0.0, value=10.0, step=1.0)
+        product_price = st.number_input("Price (₹)", min_value=0.0, value=1000.0, step=100.0)
     with c_date:
         dispatch_date = st.date_input(
             "Dispatch Date",
@@ -151,7 +151,7 @@ what_if_data = (
 )
 
 if nav_choice == "Network Corridor Intelligence":
-    render_model_sidebar()
+    render_method_sidebar()
 
 if nav_choice == "Pre-Dispatch Risk Simulator":
     render_simulator_page(

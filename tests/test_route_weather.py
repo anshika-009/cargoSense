@@ -25,13 +25,18 @@ class Fake:
         return self.payload
 
 
-def make_http(routes=None, precip=0.0, wind=0.0, osrm_fail=False, meteo_fail=False):
+def make_http(routes=None, precip=0.0, wind=0.0, osrm_fail=False, meteo_fail=False, distance_m=None, duration_s=None):
     def http_get(url, params, timeout):
         if "osrm" in url:
             if osrm_fail:
                 return Fake(None, fail=True)
             coords = routes or [[[DELHI[1], DELHI[0]], [CHENNAI[1], CHENNAI[0]]]]
-            return Fake({"routes": [{"geometry": {"coordinates": c}} for c in coords]})
+            extra = {}
+            if distance_m is not None:
+                extra["distance"] = distance_m
+            if duration_s is not None:
+                extra["duration"] = duration_s
+            return Fake({"routes": [dict({"geometry": {"coordinates": c}}, **extra) for c in coords]})
         if meteo_fail:
             return Fake(None, fail=True)
         n = len(params["latitude"].split(","))
@@ -70,6 +75,28 @@ class RouteWeatherTests(unittest.TestCase):
         self.assertLess(r["penalty_mean"], r["penalty_worst"])
         self.assertEqual(r["penalty_worst"], 15.0)
         self.assertGreater(r["penalty_mean"], 0.0)
+
+    def test_osrm_road_distance_and_hours_are_returned(self):
+        http = make_http(distance_m=2_182_400, duration_s=126_000)
+        result = rw.get_route_weather(DELHI, CHENNAI, 4, today=TODAY, http_get=http)
+        self.assertEqual(result["road_km"], 2182.4)
+        self.assertEqual(result["road_hours"], 35.0)
+
+    def test_road_distance_is_none_when_osrm_gives_none(self):
+        result = rw.get_route_weather(DELHI, CHENNAI, 4, today=TODAY, http_get=make_http())
+        self.assertIsNone(result["road_km"])
+        self.assertIsNone(result["road_hours"])
+
+    def test_geodesic_fallback_has_no_road_distance(self):
+        result = rw.get_route_weather(DELHI, CHENNAI, 4, today=TODAY, http_get=make_http(osrm_fail=True))
+        self.assertEqual(result["route_source"], "geodesic")
+        self.assertIsNone(result["road_km"])
+
+    def test_road_distance_survives_a_forecast_failure(self):
+        http = make_http(distance_m=2_182_400, duration_s=126_000, meteo_fail=True)
+        result = rw.get_route_weather(DELHI, CHENNAI, 4, today=TODAY, http_get=http)
+        self.assertFalse(result["available"])
+        self.assertEqual(result["road_km"], 2182.4)
 
     def test_osrm_failure_falls_back_to_geodesic(self):
         r = rw.get_route_weather(DELHI, CHENNAI, 3, None, make_http(osrm_fail=True), today=TODAY)
