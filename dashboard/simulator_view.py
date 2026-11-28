@@ -1,10 +1,10 @@
 from datetime import date, datetime, timedelta
-import pandas as pd
 import streamlit as st
+import pandas as pd
 
 from dashboard.api_client import MAX_WINDOW_DAYS, run_and_store_assessment
 from dashboard.map import get_map_deck
-from core.states_cities import ORIGIN_HUB, get_all_city_records
+from core.states_cities import ORIGIN_HUB
 from dashboard.theme import (
     ACCENT,
     ACCENT_SOFT,
@@ -45,14 +45,9 @@ def render_shipment_summary_card(
             f'<div class="left-summary-route" style="color: {TEXT_SUB};">From {ORIGIN_HUB} → Select Destination</div>'
             f'<div class="left-stat-row"><span class="left-stat-label">Delay Risk (estimate)</span><span class="left-stat-val">--</span></div>'
             f'<div class="left-stat-row"><span class="left-stat-label">Weather Penalty (route avg)</span><span class="left-stat-val">--</span></div>'
-            f'<div class="left-stat-row"><span class="left-stat-label">Penalty Split</span><span class="left-stat-val">--</span></div>'
             f'<div class="left-stat-row"><span class="left-stat-label">Route Distance</span><span class="left-stat-val">--</span></div>'
             f'<div class="left-stat-row"><span class="left-stat-label">Shipping Mode</span><span class="left-stat-val">--</span></div>'
-            f'<div class="left-stat-row"><span class="left-stat-label">Weather Window</span><span class="left-stat-val">--</span></div>'
             f'<div class="left-stat-row"><span class="left-stat-label">Worst Conditions</span><span class="left-stat-val">--</span></div>'
-            f'<div class="left-stat-row"><span class="left-stat-label">Worst Segment</span><span class="left-stat-val">--</span></div>'
-            f'<div class="left-stat-row"><span class="left-stat-label">Avg Rainfall / Wind</span><span class="left-stat-val">--</span></div>'
-            f'<div class="left-stat-row"><span class="left-stat-label">Avg Temperature</span><span class="left-stat-val">--</span></div>'
             f'<div class="left-stat-row"><span class="left-stat-label">Est. Arrival</span><span class="left-stat-val">--</span></div>'
             f'<div class="left-advisory">Select a <strong>Destination State</strong> and <strong>Destination City</strong> above, then click <strong>Run Risk Assessment</strong>.</div>'
             f'</div>',
@@ -62,7 +57,6 @@ def render_shipment_summary_card(
 
     weather_info = {"available": False, "precip": None, "wind": None, "temp_c": None, "condition": "UNAVAILABLE"}
     weather_pct = 0.0
-    weather_note = "n/a"
     if current_pred:
         route_values = current_pred["weather"]
         weather_info["available"] = current_pred["weather_available"]
@@ -72,11 +66,10 @@ def render_shipment_summary_card(
                 precip=route_values["worst_precip_mm"],
                 wind=route_values["worst_wind_kmh"],
                 temp_c=route_values["temp_c_avg"],
-                condition=condition_label(route_values["worst_precip_mm"] or 0.0, route_values["worst_wind_kmh"] or 0.0),
-            )
-            weather_note = (
-                f'rain {current_pred["weather_rain_pct"]:.1f} · wind {current_pred["weather_wind_pct"]:.1f}'
-                f' · heat {current_pred["weather_heat_pct"]:.1f}'
+                condition=condition_label(
+                    route_values["worst_precip_mm"] or 0.0,
+                    route_values["worst_wind_kmh"] or 0.0,
+                ),
             )
         else:
             st.warning(
@@ -90,6 +83,8 @@ def render_shipment_summary_card(
         total_color = STATUS_COLORS[active_status]
         status_badge = f'<span class="{STATUS_TAG_CLASS[active_status]}">{active_status}</span>'
     else:
+        active_total_pct = 0.0
+        base_pct_val = 0.0
         active_status = STATUS_MODERATE
         total_display = "Pending"
         total_color = TEXT_SUB
@@ -102,7 +97,6 @@ def render_shipment_summary_card(
         route_note = "road, OSRM" if current_pred["road_source"] == "osrm" else "road, estimated"
     else:
         arrival_text = (dispatch + timedelta(days=int(current_days))).strftime("%d %b %Y")
-        window_text = f'{dispatch.strftime("%d %b")} to {arrival_text}'
         route_km = active_hub_rec["dist"]
         route_note = "straight line"
 
@@ -118,6 +112,7 @@ def render_shipment_summary_card(
         temp_text = show_val(route_values["temp_c_avg"], " °C")
     else:
         worst_text = avg_text = temp_text = "n/a"
+
     penalty_text = "Unavailable" if (current_pred and not weather_info["available"]) else f"+{weather_pct:.1f} pts"
     route_penalty_text = "--"
     days_text = "--"
@@ -133,6 +128,13 @@ def render_shipment_summary_card(
         else:
             spare = current_days - current_pred["min_days"]
             days_text = f"{current_pred['min_days']} d needed · {spare} d to spare" if spare else f"{current_pred['min_days']} d needed · no spare"
+
+        if weather_info["available"]:
+            weather_note = f"Route {current_pred['route_penalty_pct']:.0f} pts + Weather {weather_pct:.1f} pts"
+        else:
+            weather_note = f"Route {current_pred['route_penalty_pct']:.0f} pts + Weather N/A"
+    else:
+        weather_note = "--"
 
     mode_text = current_mode
 
@@ -195,11 +197,7 @@ def render_shipment_summary_card(
         f'<div class="left-stat-row"><span class="left-stat-label">Shipping Mode</span><span class="left-stat-val">{mode_text}</span></div>'
         f'<div class="left-stat-row"><span class="left-stat-label">Weather Window</span><span class="left-stat-val">{window_text}</span></div>'
         f'<div class="left-stat-row"><span class="left-stat-label">Worst Conditions</span><span class="left-stat-val">{weather_display}</span></div>'
-        f'<div class="left-stat-row"><span class="left-stat-label">Worst Segment</span><span class="left-stat-val">{worst_text}</span></div>'
-        f'<div class="left-stat-row"><span class="left-stat-label">Avg Rainfall / Wind</span><span class="left-stat-val">{avg_text}</span></div>'
-        f'<div class="left-stat-row"><span class="left-stat-label">Avg Temperature</span><span class="left-stat-val">{temp_text}</span></div>'
         f'<div class="left-stat-row"><span class="left-stat-label">Est. Arrival</span><span class="left-stat-val">{arrival_text}</span></div>'
-        f'{terrain_html}'
         f'{what_if_html}'
         f'{mitigation_html}'
         f'</div>',
