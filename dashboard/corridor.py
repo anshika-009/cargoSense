@@ -15,6 +15,8 @@ expedite cost are planning assumptions and are labelled as such.
 Used by: app.py.
 """
 
+from datetime import datetime
+import pandas as pd
 import html
 import streamlit as st
 
@@ -95,7 +97,14 @@ def render_scan_controls(committed_days, qty, sales, price, shipping_mode, dispa
     if clicked:
         bar = st.progress(0.0, text="Scoring every hub with its own route weather")
         scan, error = run_network_scan(
-            get_all_city_records(), qty, sales, price, shipping_mode, days, dispatch_date, progress=bar.progress,
+            get_all_city_records(),
+            qty,
+            sales,
+            price,
+            shipping_mode,
+            days,
+            dispatch_date,
+            progress=bar.progress,
         )
         bar.empty()
         if error:
@@ -368,4 +377,31 @@ def render_corridor_intelligence(
         f"Delay risk is a planning estimate from rules, not a measured probability. Days needed = handling + road distance ÷ the mode's speed "
         f"(slower on hill and ghat routes). Infeasible means the window is far shorter than the days needed. All values are assumptions, not learned.</div></div>",
         unsafe_allow_html=True,
+    )
+
+    export_rows = [
+        {
+            "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "origin_hub": ORIGIN_HUB,
+            "destination_state": r["state"],
+            "destination_city": r["city"],
+            "terrain": TERRAIN_LABELS[r["terrain"]],
+            "distance_km": r["dist"],
+            "required_km_per_day": r["speed"],
+            "window_days": r["days"],
+            "route_penalty_pts": r["route_pts"],
+            "weather_penalty_pts": r["weather_pts"],
+            "est_risk_pct": r["total_pct"],
+            "status": r["status"] or ("Scan failed" if r["scan_error"] else "Not scored yet"),
+            "is_live_predict": r["is_live"],
+        }
+        for r in filtered
+    ]
+    csv_bytes = pd.DataFrame(export_rows).to_csv(index=False).encode("utf-8")
+    st.download_button(
+        label="Export Corridors Dispatch CSV",
+        data=csv_bytes,
+        file_name=f"cargosense_corridors_{datetime.now().strftime('%Y%m%d_%H%M')}.csv",
+        mime="text/csv",
+        use_container_width=True,
     )
