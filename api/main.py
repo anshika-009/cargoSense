@@ -22,22 +22,19 @@ Run: uvicorn api.main:app --reload
 """
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime
-from zoneinfo import ZoneInfo
 from typing import List, Literal, Optional
+from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field, model_validator
 
-from core import geo_utils
-from core import route_penalty
-from core import route_weather
-from core import scoring
+from core import geo_utils, route_penalty, route_weather, scoring
 from core.shipping_modes import mode_rule
 
 app = FastAPI(title="CargoSense API", version="3.0")
 INDIA_TZ = ZoneInfo("Asia/Kolkata")
 MAX_BATCH_HUBS = 60
-BATCH_WORKERS = 4
+BATCH_WORKERS = 8
 ModeName = Literal["Standard Class", "Second Class", "First Class", "Same Day"]
 
 
@@ -118,7 +115,9 @@ class BatchRequest(BaseModel):
     product_price: float = Field(ge=0, description="INR. Not used by the score")
     shipping_mode: ModeName
     scheduled_shipping_days: Optional[int] = Field(
-        default=None, ge=1, le=route_weather.FORECAST_HORIZON_DAYS,
+        default=None,
+        ge=1,
+        le=route_weather.FORECAST_HORIZON_DAYS,
         description="Common window for every hub. Omit to use each hub's recommended days",
     )
     hubs: List[Hub] = Field(min_length=1, max_length=MAX_BATCH_HUBS)
@@ -160,9 +159,14 @@ def weather_values(result):
     worst = result["worst_point"] or {}
     averages = result["averages"]
     return WeatherValues(
-        precip_mm_avg=averages["precip_mm"], wind_kmh_avg=averages["wind_kmh"], temp_c_avg=averages["temp_c"],
-        worst_date=worst.get("date"), worst_lat=worst.get("lat"), worst_lon=worst.get("lon"),
-        worst_precip_mm=worst.get("precip_mm"), worst_wind_kmh=worst.get("wind_kmh"),
+        precip_mm_avg=averages["precip_mm"],
+        wind_kmh_avg=averages["wind_kmh"],
+        temp_c_avg=averages["temp_c"],
+        worst_date=worst.get("date"),
+        worst_lat=worst.get("lat"),
+        worst_lon=worst.get("lon"),
+        worst_precip_mm=worst.get("precip_mm"),
+        worst_wind_kmh=worst.get("wind_kmh"),
     )
 
 
@@ -171,10 +175,13 @@ def health():
     return {"status": "ok"}
 
 
-def run_prediction(mode, destination, state, days, dispatch_date):
+def run_prediction(mode, destination, state, days, dispatch_date, route_options=None):
     weather = route_weather.get_route_weather(geo_utils.ORIGIN_COORDS, destination, days, dispatch_date)
     distance = geo_utils.distance_km(geo_utils.ORIGIN_COORDS, destination)
-    route = route_penalty.compute_route_penalty(distance, days, state, mode, weather["road_km"])
+    road_km = weather["road_km"]
+    if road_km is None and route_options:
+        road_km = route_options[0].get("distance_km")
+    route = route_penalty.compute_route_penalty(distance, days, state, mode, road_km)
     score = scoring.risk_score(weather["penalty_mean"], route["total"], route["feasible"])
     split = weather["penalty_split"]
     rule = mode_rule(mode)
@@ -182,16 +189,26 @@ def run_prediction(mode, destination, state, days, dispatch_date):
         risk_score_pct=score,
         status=scoring.status_from_risk(score, route["feasible"]),
         weather_delay_penalty_pct=weather["penalty_mean"],
-        weather_rain_pct=split["rain"], weather_wind_pct=split["wind"], weather_heat_pct=split["heat"],
+        weather_rain_pct=split["rain"],
+        weather_wind_pct=split["wind"],
+        weather_heat_pct=split["heat"],
         weather_worst_penalty_pct=weather["penalty_worst"],
         route_penalty_pct=route["total"],
-        days_needed=route["days_needed"], min_days=route["min_days"], days_short=route["days_short"],
-        coverage=route["coverage"], feasible=route["feasible"],
-        terrain_class=route["terrain_class"], terrain_speed_factor=route["terrain_speed_factor"],
-        shipping_mode=mode, mode_km_per_day=rule["km_per_day"], mode_handling_days=rule["handling_days"],
-        weather_available=weather["available"], weather_reason=weather["reason"],
+        days_needed=route["days_needed"],
+        min_days=route["min_days"],
+        days_short=route["days_short"],
+        coverage=route["coverage"],
+        feasible=route["feasible"],
+        terrain_class=route["terrain_class"],
+        terrain_speed_factor=route["terrain_speed_factor"],
+        shipping_mode=mode,
+        mode_km_per_day=rule["km_per_day"],
+        mode_handling_days=rule["handling_days"],
+        weather_available=weather["available"],
+        weather_reason=weather["reason"],
         weather_source=weather["route_source"],
-        weather_dispatch_date=weather["dispatch_date"], weather_arrival_date=weather["arrival_date"],
+        weather_dispatch_date=weather["dispatch_date"],
+        weather_arrival_date=weather["arrival_date"],
         weather=weather_values(weather),
         distance_km=distance,
         road_km=route["road_km"],
@@ -205,7 +222,11 @@ def predict(req: PredictRequest):
     destination = resolve_destination(req)
     try:
         return run_prediction(
-            req.shipping_mode, destination, req.destination_state, req.scheduled_shipping_days, req.dispatch_date,
+            req.shipping_mode,
+            destination,
+            req.destination_state,
+            req.scheduled_shipping_days,
+            req.dispatch_date,
         )
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error))
@@ -222,15 +243,24 @@ def score_hub(req, hub, dispatch, max_days):
     destination = (hub.lat, hub.lon)
     distance = geo_utils.distance_km(geo_utils.ORIGIN_COORDS, destination)
     options, _source = route_weather.fetch_route_options(geo_utils.ORIGIN_COORDS, destination)
+    road_hint = options[0]["distance_km"] if options else None
     recommended, days, capped = hub_days(
-        distance, req.scheduled_shipping_days, max_days, req.shipping_mode, hub.state, options[0]["distance_km"]
+        distance, req.scheduled_shipping_days, max_days, req.shipping_mode, hub.state, road_hint
     )
     item = {
-        "city": hub.city, "state": hub.state, "ok": False, "error": None,
-        "recommended_days": recommended, "scheduled_shipping_days": days, "days_capped": capped, "result": None,
+        "city": hub.city,
+        "state": hub.state,
+        "ok": False,
+        "error": None,
+        "recommended_days": recommended,
+        "scheduled_shipping_days": days,
+        "days_capped": capped,
+        "result": None,
     }
     try:
-        item["result"] = run_prediction(req.shipping_mode, destination, hub.state, days, dispatch)
+        item["result"] = run_prediction(
+            req.shipping_mode, destination, hub.state, days, dispatch, route_options=options
+        )
         item["ok"] = True
     except ValueError as error:
         item["error"] = str(error)
@@ -246,7 +276,8 @@ def predict_batch(req: BatchRequest):
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error))
     max_days = route_weather.FORECAST_HORIZON_DAYS - (dispatch - today).days
-    with ThreadPoolExecutor(max_workers=BATCH_WORKERS) as pool:
+    workers = min(BATCH_WORKERS, max(1, len(req.hubs)))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
         items = list(pool.map(lambda hub: score_hub(req, hub, dispatch, max_days), req.hubs))
     return {
         "as_of": datetime.now(INDIA_TZ).isoformat(timespec="seconds"),
