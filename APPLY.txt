@@ -1,0 +1,19 @@
+CargoSense final update. Apply in this order, from your project root (PowerShell):
+
+1. Copy everything in this zip over your project, keeping the folder structure.
+
+2. Delete the three files that were replaced or are no longer needed:
+   Remove-Item inference.py, docs\README.md, tests\test_model_days.py
+
+3. Make sure the offline map file is committed (it is no longer git-ignored):
+   git add data/india_states_v2.json
+
+4. Check that everything works:
+   python -m scripts.preflight
+   python -m unittest discover -s tests -t . -v
+
+5. Commit:
+   git add -A
+   git commit -m "docs: rewrite README, add ML study, demo guide and preflight; clean repo"
+
+Do not submit venv/ or .pytest_cache/ (both are now git-ignored).

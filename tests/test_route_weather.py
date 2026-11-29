@@ -149,7 +149,7 @@ class CacheAndThrottleTests(unittest.TestCase):
             self.calls.append(url)
             return fake(url, params, timeout)
 
-        patches = [mock.patch("requests.get", side_effect=requests_get), mock.patch.object(rw, "throttle")]
+        patches = [mock.patch.object(rw._SESSION, "get", side_effect=requests_get), mock.patch.object(rw, "throttle")]
         for patch in patches:
             patch.start()
             self.addCleanup(patch.stop)
@@ -181,7 +181,7 @@ class CacheAndThrottleTests(unittest.TestCase):
         self.assertTrue(any("open-meteo" in u for u in self.calls))
 
     def test_failures_are_not_cached(self):
-        with mock.patch("requests.get", side_effect=OSError("down")):
+        with mock.patch.object(rw._SESSION, "get", side_effect=OSError("down")):
             self.assertFalse(self.run_default()["available"])
         self.assertTrue(self.run_default()["available"])
 

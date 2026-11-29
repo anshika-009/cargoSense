@@ -1,4 +1,6 @@
-data/
+data/*.csv
+venv/
 .venv/
 __pycache__/
-cargoSense/
+.pytest_cache/
+*.pyc
