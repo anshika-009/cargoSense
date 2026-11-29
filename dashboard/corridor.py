@@ -15,6 +15,8 @@ are OSRM road distances when a hub has been scored, and straight-line x 1.25 oth
 
 from datetime import datetime
 import html
+import json
+from pathlib import Path
 import pandas as pd
 import streamlit as st
 
@@ -32,6 +34,33 @@ from dashboard.theme import (
 
 SCORE_BAR_MAX = 100.0
 TERRAIN_LABELS = route_penalty.TERRAIN_LABELS
+METRICS_FILE = Path(__file__).resolve().parent.parent / "models" / "metrics.json"
+
+
+@st.cache_data(show_spinner=False)
+def load_ml_metrics():
+    try:
+        return json.loads(METRICS_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def render_ml_reference():
+    metrics = load_ml_metrics()
+    if not metrics:
+        return
+    st.markdown("---")
+    st.markdown("**ML study (offline reference)**")
+    st.caption(
+        "XGBoost trained on DataCo orders. It is not part of the score above: it could not see the destination "
+        "and has not been validated on Indian routes."
+    )
+    st.write(f"ROC-AUC {metrics['roc_auc']:.3f} · accuracy {metrics['accuracy']:.1%} · F1 {metrics['f1']:.3f}")
+    st.write(f"Precision {metrics['precision']:.1%} · recall {metrics['recall']:.1%}")
+    cv = metrics.get("cross_validation") or {}
+    if cv:
+        st.write(f"5-fold grouped CV ROC-AUC {cv['roc_auc_mean']:.3f} (± {cv['roc_auc_std']:.3f})")
+    st.caption("Legitimate dispatch-time features plateau near 0.77; see reports/leakage_demo.txt.")
 
 
 def render_method_sidebar():
@@ -66,6 +95,7 @@ def render_method_sidebar():
             f"{scoring.CRITICAL_THRESHOLD:g}, Critical {scoring.CRITICAL_THRESHOLD:g} and above, "
             f"Infeasible when the window is far too short. Scores stop at {scoring.MAX_SCORE:g}."
         )
+        render_ml_reference()
 
 
 def resolve_scan(scan_clicked, committed_days, qty, sales, price, shipping_mode, dispatch_date):

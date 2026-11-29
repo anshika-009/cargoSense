@@ -1,0 +1,11 @@
+Model: HistGradientBoosting. Rows: 180519, test rows: 36104. Test = first StratifiedGroupKFold fold by Order Id.
+
+Feature set                                                             ROC-AUC  Accuracy
+1 Project features (known at dispatch)                                   0.7724    0.7170
+2 + every other dispatch-time column (product, place, date parts)        0.7663    0.7153
+3 + shipping date (known only after shipping)                            0.9929    0.9751
+4 + Days for shipping (real) (the outcome)                               0.9929    0.9752
+
+Reading: no dispatch-time column we tried lifts ROC-AUC above about 0.77. Scores near 0.99 appear only once a
+column that encodes the real transit time (shipping date or real days) is added. The PS figures of 0.91 / 89.4%
+were not reached by any dispatch-time feature set, so they most likely rely on information not known at dispatch.

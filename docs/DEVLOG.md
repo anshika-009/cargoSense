@@ -24,6 +24,8 @@ A record of what we built, why, and what we rejected, organised by feature. With
 10. Repo, branches and docs
 11. Project decisions
 12. Open items
+13. Scoring rebuild: no ML base risk
+14. Final cleanup and ML study
 
 ---
 
@@ -362,3 +364,25 @@ A record of what we built, why, and what we rejected, organised by feature. With
 - Old README sections and the example JSON still describe the model-based design.
 - `tests/test_features.py` and `tests/test_model_days.py` test the ML code and need `requirements-ml.txt`.
 
+---
+
+## 14. Final cleanup and ML study
+
+**Status:** done (2026-11-29).
+
+**What:** Rewrote the README for the rule-based design and moved it to the repo root (`README.md`). Added `ml/experiments/leakage_demo.py` and `reports/leakage_demo.txt`. Added a read-only "ML study" summary to the dashboard's method sidebar (reads `models/metrics.json`, no model is loaded). Added help text to Quantity, Sales and Price saying they do not change the score. Added `scripts/preflight.py` and `docs/DEMO.md`. Renamed `tests/test_model_days.py` to `tests/test_ml_model_days.py`, and the ML tests skip themselves when `xgboost` is not installed. `.gitignore` now ignores only `data/*.csv` (plus `venv/`, `.venv/`, `__pycache__/`, `.pytest_cache/`), so `data/india_states_v2.json` can be committed and the map borders work offline. Removed the empty root `inference.py` and the stray `cargoSense/` ignore line.
+
+**Why:** the PS asks for an XGBoost classifier judged on ROC-AUC, but the live score no longer uses the model. The leakage demo gives the evidence for that choice: with the project's dispatch-time features test ROC-AUC is 0.7724 and accuracy 71.7%; adding every other dispatch-time column gives 0.7663; adding the shipping date gives 0.9929 and 97.5%; adding the real transit days gives 0.9929 and 97.5% (HistGradientBoosting, same grouped split). So the PS figures of 0.91 and 89.4% were not reached by any dispatch-time feature set. The model's accuracy was already at the dataset ceiling (about 71.9%), so no further tuning was done.
+
+**Alternatives considered:**
+
+- Add the DataCo probability to the score as a flat term: rejected, it added the same amount to every hub.
+- Load the model in the API as a reference probability: rejected for now, it adds an XGBoost dependency to the live path a day before the demo.
+- Chase the PS accuracy with the shipping date or real days: rejected, both encode information that is only known after shipping.
+
+**Log:**
+
+- 2026-11-29: All of the above. The leakage demo was run with scikit-learn's HistGradientBoostingClassifier because XGBoost was not installed in the build environment; rerun it locally to repeat with XGBoost. The dashboard, API and full test suite were not run in the build environment; run `python -m scripts.preflight` and `python -m unittest discover -s tests -t . -v` locally.
+- Resolved from section 13's Open list: the old README sections and example JSON, and the ML tests that needed `requirements-ml.txt`.
+
+**Open:** commit `data/india_states_v2.json`; record the backup video; rerun the leakage demo with XGBoost if wanted.

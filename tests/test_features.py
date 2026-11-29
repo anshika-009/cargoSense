@@ -7,7 +7,11 @@ import unittest
 import pandas as pd
 
 from ml import feature_data as fd
-from ml import inference
+
+try:
+    from ml import inference
+except ImportError:
+    inference = None
 
 DEFAULTS = {
     "Days for shipment (scheduled)": 4.0, "Sales per customer": 100.0, "Order Item Quantity": 1.0,
@@ -35,6 +39,7 @@ class FeatureTests(unittest.TestCase):
         row = fd.row_to_features({"Shipping Mode": "Second Class", "order_hour": 15}, DEFAULTS)
         self.assertEqual(row["same_day_order_hour"].iloc[0], fd.NO_HOUR)
 
+    @unittest.skipIf(inference is None, "xgboost is not installed (ML reference only)")
     def test_same_day_cutoff_is_learned_by_the_model(self):
         model, columns, defaults = inference.load_artifacts()
         order = {

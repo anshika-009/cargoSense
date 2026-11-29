@@ -1,10 +1,14 @@
 """
-CargoSense | tests/test_model_days.py
-Purpose: check the model only sees scheduled days it was trained on, so the transit window cannot move the base risk.
+CargoSense | tests/test_ml_model_days.py
+Purpose: ML reference only. Check the offline model only sees scheduled days it was trained on, so the transit window
+cannot move its base risk. The API and dashboard do not use this model; these tests are skipped when xgboost is not installed.
 """
 import unittest
 
-from ml import inference
+try:
+    from ml import inference
+except ImportError:
+    inference = None
 
 ORDER = {
     "sales_per_customer": 50, "order_quantity": 1, "product_price": 10,
@@ -12,6 +16,7 @@ ORDER = {
 }
 
 
+@unittest.skipIf(inference is None, "xgboost is not installed (ML reference only)")
 class ModelDaysTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
