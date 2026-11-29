@@ -1,6 +1,5 @@
-from datetime import date, datetime, timedelta
+from datetime import date, timedelta
 import streamlit as st
-import pandas as pd
 
 from dashboard.api_client import MAX_WINDOW_DAYS, run_and_store_assessment
 from dashboard.map import get_map_deck
@@ -116,18 +115,20 @@ def render_shipment_summary_card(
     penalty_text = "Unavailable" if (current_pred and not weather_info["available"]) else f"+{weather_pct:.1f} pts"
     route_penalty_text = "--"
     days_text = "--"
+    min_needed_days = int(current_days)
     if current_pred:
+        min_needed_days = int(current_pred.get("min_days", current_pred.get("days_needed", current_days)))
         if current_pred["feasible"]:
             route_penalty_text = f"+{current_pred['route_penalty_pct']:.0f} pts"
         else:
             route_penalty_text = "Infeasible"
         if current_pred["days_short"] > 0:
             days_text = (
-                f"{current_pred['min_days']} d needed · {current_pred['days_short']} d short of your {current_days} d"
+                f"{min_needed_days} d needed · {current_pred['days_short']} d short of your {current_days} d"
             )
         else:
-            spare = current_days - current_pred["min_days"]
-            days_text = f"{current_pred['min_days']} d needed · {spare} d to spare" if spare else f"{current_pred['min_days']} d needed · no spare"
+            spare = current_days - min_needed_days
+            days_text = f"{min_needed_days} d needed · {spare} d to spare" if spare else f"{min_needed_days} d needed · no spare"
 
         if weather_info["available"]:
             weather_note = f"Route {current_pred['route_penalty_pct']:.0f} pts + Weather {weather_pct:.1f} pts"
@@ -156,14 +157,15 @@ def render_shipment_summary_card(
             "</div></div>"
         )
 
+    target_days = min(max(min_needed_days, int(current_days) + 1), MAX_WINDOW_DAYS)
+
     what_if_html = ""
     if current_pred and current_what_if:
-        delta_sign = "+" if current_what_if["diff_pct"] > 0 else ""
         before = "infeasible" if not current_pred["feasible"] else f"{active_total_pct:.0f}%"
         after = "still infeasible" if not current_what_if["next_feasible"] else f'{current_what_if["next_total_pct"]:.0f}%'
         what_if_html = (
             '<div class="whatif-box">'
-            f'<strong>What-If (+1 Transit Day → {current_what_if["next_days"]}d):</strong> '
+            f'<strong>What-If (Set to {target_days}d):</strong> '
             f'Estimated delay risk moves from <strong>{before}</strong> to <strong>{after}</strong>.'
             "</div>"
         )
@@ -233,56 +235,19 @@ def render_shipment_summary_card(
                 )
                 st.rerun()
 
-        if current_days < MAX_WINDOW_DAYS:
-            if st.button("Add +1 Transit Day & Re-Score", use_container_width=True):
-                next_d = current_days + 1
-                st.session_state["pending_days_update"] = next_d
+        if current_days < MAX_WINDOW_DAYS and min_needed_days > current_days:
+            if st.button(f"Set Transit Window to {target_days}d & Re-Score", use_container_width=True):
+                st.session_state["pending_days_update"] = target_days
                 run_and_store_assessment(
                     active_hub_rec,
                     order_quantity,
                     sales_per_customer,
                     product_price,
                     current_mode,
-                    next_d,
+                    target_days,
                     dispatch,
                 )
                 st.rerun()
-
-    if current_pred:
-        st.write("")
-        manifest_record = {
-            "dispatch_timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-            "origin_hub": ORIGIN_HUB,
-            "destination_city": active_hub_rec["city"],
-            "destination_state": active_hub_rec["state"],
-            "road_distance_km": route_km,
-            "dispatch_date": dispatch.isoformat(),
-            "weather_available": weather_info["available"],
-            "terrain_type": terrain_info["type"],
-            "terrain_speed_pct": round(current_pred["terrain_speed_factor"] * 100.0),
-            "days_needed": current_pred["days_needed"],
-            "window_feasible": current_pred["feasible"],
-            "shipping_mode": current_mode,
-            "scheduled_transit_days": current_days,
-            "order_quantity": order_quantity,
-            "sales_per_customer_inr": sales_per_customer,
-            "total_order_value_inr": round(sales_per_customer * order_quantity, 2),
-            "window_risk_pts": current_pred["route_penalty_pct"],
-            "weather_penalty_pts": weather_pct,
-            "delay_risk_estimate_pct": "infeasible" if not current_pred["feasible"] else active_total_pct,
-            "sla_risk_status": active_status,
-            "gate_release_authorization": (
-                "AUTHORIZED" if active_status == STATUS_STABLE else "PRIORITY CLEARANCE REQUIRED"
-            ),
-        }
-        manifest_csv = pd.DataFrame([manifest_record]).to_csv(index=False).encode("utf-8")
-        st.download_button(
-            label="Export Dispatch Manifest (CSV)",
-            data=manifest_csv,
-            file_name=f"cargosense_manifest_{active_hub_rec['city'].lower()}_{datetime.now().strftime('%Y%m%d_%H%M')}.csv",
-            mime="text/csv",
-            use_container_width=True,
-        )
 
     return active_status
 
