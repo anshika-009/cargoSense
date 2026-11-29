@@ -49,18 +49,16 @@ def render_ml_reference():
     metrics = load_ml_metrics()
     if not metrics:
         return
-    st.markdown("---")
-    st.markdown("**ML study (offline reference)**")
-    st.caption(
-        "XGBoost trained on DataCo orders. It is not part of the score above: it could not see the destination "
-        "and has not been validated on Indian routes."
-    )
-    st.write(f"ROC-AUC {metrics['roc_auc']:.3f} · accuracy {metrics['accuracy']:.1%} · F1 {metrics['f1']:.3f}")
-    st.write(f"Precision {metrics['precision']:.1%} · recall {metrics['recall']:.1%}")
-    cv = metrics.get("cross_validation") or {}
-    if cv:
-        st.write(f"5-fold grouped CV ROC-AUC {cv['roc_auc_mean']:.3f} (± {cv['roc_auc_std']:.3f})")
-    st.caption("Legitimate dispatch-time features plateau near 0.77; see reports/leakage_demo.txt.")
+    with st.expander("ML study (offline reference)"):
+        st.caption("Not part of the score. Trained on DataCo orders; not validated on Indian routes.")
+        st.write(
+            f"ROC-AUC {metrics['roc_auc']:.3f} · accuracy {metrics['accuracy']:.1%} · "
+            f"precision {metrics['precision']:.1%} · recall {metrics['recall']:.1%}"
+        )
+        cv = metrics.get("cross_validation") or {}
+        if cv:
+            st.write(f"5-fold grouped CV ROC-AUC {cv['roc_auc_mean']:.3f} (± {cv['roc_auc_std']:.3f})")
+        st.caption("Dispatch-time features plateau near 0.77. See reports/leakage_demo.txt.")
 
 
 def render_method_sidebar():
