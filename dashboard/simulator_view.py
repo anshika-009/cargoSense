@@ -84,7 +84,6 @@ def render_shipment_summary_card(
         status_badge = f'<span class="{STATUS_TAG_CLASS[active_status]}">{active_status}</span>'
     else:
         active_total_pct = 0.0
-        base_pct_val = 0.0
         active_status = STATUS_MODERATE
         total_display = "Pending"
         total_color = TEXT_SUB
@@ -97,6 +96,7 @@ def render_shipment_summary_card(
         route_note = "road, OSRM" if current_pred["road_source"] == "osrm" else "road, estimated"
     else:
         arrival_text = (dispatch + timedelta(days=int(current_days))).strftime("%d %b %Y")
+        window_text = "--"
         route_km = active_hub_rec["dist"]
         route_note = "straight line"
 
