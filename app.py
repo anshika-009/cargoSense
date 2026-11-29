@@ -24,81 +24,130 @@ if "pending_days_update" in st.session_state:
 
 # --- HEADER & BRANDING (TOP) ---
 current_view = st.session_state.get("workspace_view", "Pre-Dispatch Risk Simulator")
+is_corridor = current_view == "Network Corridor Intelligence"
 apply_theme_and_header(current_view)
+
+# The corridor page draws fewer widgets, and Streamlit forgets the value of a widget it does not draw.
+# Re-store those values so the simulator page still has them when the user switches back.
+for _key in ("dest_state", "dest_city", "qty_input", "sales_input", "price_input"):
+    if _key in st.session_state:
+        st.session_state[_key] = st.session_state[_key]
+st.session_state.setdefault("qty_input", 1)
+st.session_state.setdefault("sales_input", 5000.0)
+st.session_state.setdefault("price_input", 1000.0)
+if st.session_state.get("dispatch_date_input", date.today()) < date.today():
+    st.session_state["dispatch_date_input"] = date.today()
+st.session_state.setdefault("dispatch_date_input", date.today())
 
 # --- HORIZONTAL CARGOSENSE CONSOLE ---
 state_list = sorted(INDIA_STATES_CITIES.keys())
 
+
+def forget_city():
+    st.session_state.pop("dest_city", None)
+
+
+def mode_input():
+    return st.selectbox(
+        "Shipping Mode",
+        ["Standard Class", "First Class", "Second Class", "Same Day"],
+        key="shipping_mode_input",
+    )
+
+
+def days_input():
+    return st.slider("Transit Window (Days)", 1, 10, 3, key="committed_days_input")
+
+
+def date_input():
+    return st.date_input(
+        "Dispatch Date",
+        min_value=date.today(),
+        max_value=date.today() + timedelta(days=FORECAST_HORIZON_DAYS - 1),
+        key="dispatch_date_input",
+    )
+
+
+def view_input():
+    return st.selectbox(
+        "Workspace View",
+        ["Pre-Dispatch Risk Simulator", "Network Corridor Intelligence"],
+        key="workspace_view",
+    )
+
+
+run_clicked = False
+scan_clicked = False
+
 with st.container(border=True, key="console"):
-    st.markdown('<div class="console-title">CargoSense Console — Route &amp; Order Controls</div>', unsafe_allow_html=True)
-    c_origin, c_state, c_city, c_mode, c_days = st.columns([1.3, 1.4, 1.4, 1.3, 1.3])
-    with c_origin:
-        st.text_input("Origin Hub (Default)", value=ORIGIN_HUB, disabled=True)
-
-    with c_state:
-        selected_state = st.selectbox(
-            "Destination State",
-            options=state_list,
-            index=None,
-            placeholder="Select destination state",
-        )
-
-    with c_city:
-        if selected_state:
-            city_options = [item["city"] for item in INDIA_STATES_CITIES[selected_state]]
-            selected_city = st.selectbox(
-                "Destination City",
-                options=city_options,
+    if is_corridor:
+        # The scan covers every hub, and the score does not use quantity, sales or price, so only these four matter.
+        c_mode, c_days, c_date, c_view, c_scan = st.columns([1.3, 1.5, 1.3, 1.6, 1.3], vertical_alignment="bottom")
+        with c_mode:
+            shipping_mode = mode_input()
+        with c_days:
+            committed_days = days_input()
+        with c_date:
+            dispatch_date = date_input()
+        with c_view:
+            nav_choice = view_input()
+        with c_scan:
+            scan_clicked = st.button("Run Network Scan", type="primary", use_container_width=True, key="run_scan")
+        selected_state = st.session_state.get("dest_state")
+        selected_city = st.session_state.get("dest_city")
+    else:
+        st.markdown('<div class="console-title">CargoSense Console — Route &amp; Order Controls</div>', unsafe_allow_html=True)
+        c_origin, c_state, c_city, c_mode, c_days = st.columns([1.3, 1.4, 1.4, 1.3, 1.3])
+        with c_origin:
+            st.text_input("Origin Hub (Default)", value=ORIGIN_HUB, disabled=True)
+        with c_state:
+            selected_state = st.selectbox(
+                "Destination State",
+                options=state_list,
                 index=None,
-                placeholder="Select destination city",
+                placeholder="Select destination state",
+                key="dest_state",
+                on_change=forget_city,
             )
-        else:
-            selected_city = st.selectbox(
-                "Destination City",
-                options=[],
-                index=None,
-                placeholder="Select state first",
-                disabled=True,
-            )
+        with c_city:
+            if selected_state:
+                selected_city = st.selectbox(
+                    "Destination City",
+                    options=[item["city"] for item in INDIA_STATES_CITIES[selected_state]],
+                    index=None,
+                    placeholder="Select destination city",
+                    key="dest_city",
+                )
+            else:
+                selected_city = st.selectbox(
+                    "Destination City",
+                    options=[],
+                    index=None,
+                    placeholder="Select state first",
+                    disabled=True,
+                )
+        with c_mode:
+            shipping_mode = mode_input()
+        with c_days:
+            committed_days = days_input()
 
-    with c_mode:
-        shipping_mode = st.selectbox(
-            "Shipping Mode",
-            ["Standard Class", "First Class", "Second Class", "Same Day"],
-            key="shipping_mode_input",
-        )
+        c_qty, c_sales, c_price, c_date, c_view, c_run = st.columns([1.0, 1.1, 1.1, 1.3, 1.6, 1.5], vertical_alignment="bottom")
+        with c_qty:
+            st.number_input("Quantity", min_value=1, step=1, key="qty_input")
+        with c_sales:
+            st.number_input("Sales (₹)", min_value=0.0, step=100.0, key="sales_input")
+        with c_price:
+            st.number_input("Price (₹)", min_value=0.0, step=100.0, key="price_input")
+        with c_date:
+            dispatch_date = date_input()
+        with c_view:
+            nav_choice = view_input()
+        with c_run:
+            run_clicked = st.button("Run Risk Assessment", type="primary", use_container_width=True, key="run_assessment")
 
-    with c_days:
-        committed_days = st.slider(
-            "Transit Window (Days)",
-            1,
-            10,
-            3,
-            key="committed_days_input",
-        )
-
-    c_qty, c_sales, c_price, c_date, c_view, c_run = st.columns([1.0, 1.1, 1.1, 1.3, 1.6, 1.5], vertical_alignment="bottom")
-    with c_qty:
-        order_quantity = st.number_input("Quantity", min_value=1, value=1, step=1)
-    with c_sales:
-        sales_per_customer = st.number_input("Sales (₹)", min_value=0.0, value=5000.0, step=100.0)
-    with c_price:
-        product_price = st.number_input("Price (₹)", min_value=0.0, value=1000.0, step=100.0)
-    with c_date:
-        dispatch_date = st.date_input(
-            "Dispatch Date",
-            value=date.today(),
-            min_value=date.today(),
-            max_value=date.today() + timedelta(days=FORECAST_HORIZON_DAYS - 1),
-        )
-    with c_view:
-        nav_choice = st.selectbox(
-            "Workspace View",
-            ["Pre-Dispatch Risk Simulator", "Network Corridor Intelligence"],
-            key="workspace_view",
-        )
-    with c_run:
-        run_clicked = st.button("Run Risk Assessment", type="primary", use_container_width=True, key="run_assessment")
+order_quantity = st.session_state["qty_input"]
+sales_per_customer = st.session_state["sales_input"]
+product_price = st.session_state["price_input"]
 
 
 active_hub = (
@@ -169,11 +218,10 @@ if nav_choice == "Pre-Dispatch Risk Simulator":
 else:
     render_corridor_intelligence(
         committed_days,
-        hub_rec=active_hub,
-        scored_pred=prediction,
         qty=order_quantity,
         sales=sales_per_customer,
         shipping_mode=shipping_mode,
         price=product_price,
         dispatch_date=dispatch_date,
+        scan_clicked=scan_clicked,
     )

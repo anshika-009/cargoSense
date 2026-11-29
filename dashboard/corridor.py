@@ -1,7 +1,7 @@
 """CargoSense | corridor.py
 Purpose: the Network Corridor Intelligence page and the method sidebar.
-Input: the scored /predict result for the active route, if there is one, plus the transit window.
-Output: Streamlit cards and a corridor table covering every hub. The active route shows its live /predict score.
+Input: the shipping mode, transit window and dispatch date from the console, and whether Run Network Scan was pressed.
+Output: Streamlit cards and a corridor table covering every hub.
 Before a network scan, every other hub shows the window risk alone (days needed versus the window
 for the chosen shipping mode); weather is not included in that figure. "Run Network Scan" sends every hub to
 POST /predict/batch with the console transit window, so each hub gets its own route weather and OSRM road
@@ -10,9 +10,7 @@ was run with. The table shows, per hub, the days the route needs, how many days 
 and a delay-risk estimate; a window far shorter than the days needed is labelled Infeasible instead of given
 a percentage.
 Notes: the score is rule-based points (route penalty + weather penalty), not a probability of being late. Distances
-are OSRM road distances when a hub has been scored, and straight-line x 1.25 otherwise. The SLA penalty rate and
-expedite cost are planning assumptions and are labelled as such.
-Used by: app.py.
+are OSRM road distances when a hub has been scored, and straight-line x 1.25 otherwise. Used by: app.py.
 """
 
 from datetime import datetime
@@ -26,19 +24,13 @@ from core.states_cities import ORIGIN_HUB, get_all_city_records
 from dashboard.api_client import run_network_scan, scan_key
 from dashboard.theme import (
     ACCENT,
-    CRIT_TEXT,
-    STATUS_COLORS,
     STATUS_FILL,
     STATUS_TAG_CLASS,
     TEXT_SUB,
-    format_weather_condition,
     metric_tile,
     status_from_risk,
 )
-from core.weather_utils import condition_label
 
-SLA_PENALTY_RATE = 0.20
-EXPEDITE_COST_INR = 3500.0
 SCORE_BAR_MAX = 100.0
 
 
@@ -77,34 +69,13 @@ def render_method_sidebar():
 TERRAIN_LABELS = route_penalty.TERRAIN_LABELS
 
 
-def render_scan_controls(committed_days, qty, sales, price, shipping_mode, dispatch_date):
-    """Scan card: title, window choice and button. Returns the stored scan only if it matches the current inputs."""
-    if shipping_mode is None or dispatch_date is None:
-        return None
-    st.markdown(
-        '<div class="scan-head">'
-        '<div class="card-title" style="margin-bottom:2px;">Network Scan</div>'
-        '<div class="scan-sub">Until you run a scan the table shows days needed and window risk only (no weather, estimated road distance). A scan adds route weather for every hub and OSRM road distances.</div>'
-        '</div>',
-        unsafe_allow_html=True,
-    )
-    c_window, c_button = st.columns([3, 1.4], vertical_alignment="center")
-    with c_window:
-        st.caption(f"Every hub is scanned with your {int(committed_days)}-day transit window.")
+def resolve_scan(scan_clicked, committed_days, qty, sales, price, shipping_mode, dispatch_date):
+    """Run the scan if the console button was pressed. Returns (scan, stale): the stored scan only if it matches the current inputs."""
     days = int(committed_days)
-    with c_button:
-        clicked = st.button("Run Network Scan", type="primary", use_container_width=True)
-    if clicked:
+    if scan_clicked:
         bar = st.progress(0.0, text="Scoring every hub with its own route weather")
         scan, error = run_network_scan(
-            get_all_city_records(),
-            qty,
-            sales,
-            price,
-            shipping_mode,
-            days,
-            dispatch_date,
-            progress=bar.progress,
+            get_all_city_records(), qty, sales, price, shipping_mode, days, dispatch_date, progress=bar.progress,
         )
         bar.empty()
         if error:
@@ -113,31 +84,22 @@ def render_scan_controls(committed_days, qty, sales, price, shipping_mode, dispa
             st.session_state["scan"] = scan
     scan = st.session_state.get("scan")
     if scan and scan["key"] == scan_key(qty, sales, price, shipping_mode, days, dispatch_date):
-        return scan
-    if scan:
-        st.caption("Order inputs or the transit window changed since the last scan. Run the scan again to refresh.")
-    return None
+        return scan, False
+    return None, bool(scan)
 
 
 def render_corridor_intelligence(
-    committed_days, hub_rec=None, scored_pred=None, qty=1, sales=5000.0,
-    shipping_mode=None, price=1000.0, dispatch_date=None,
+    committed_days, qty=1, sales=5000.0, shipping_mode=None, price=1000.0, dispatch_date=None, scan_clicked=False,
 ):
     mode_text = f"{shipping_mode}, " if shipping_mode else ""
-    top_slot = st.container()
-    with st.container(border=True, key="scan_card"):
-        scan = render_scan_controls(committed_days, qty, sales, price, shipping_mode, dispatch_date)
+    scan, stale = resolve_scan(scan_clicked, committed_days, qty, sales, price, shipping_mode, dispatch_date)
     window_text = f"{committed_days}-day window"
-    active_key = (hub_rec.get("state"), hub_rec.get("city")) if (hub_rec and scored_pred) else None
-    live_weather = (scored_pred.get("weather") or {}) if scored_pred else {}
-    weather_available = bool(scored_pred.get("weather_available", True)) if scored_pred else False
     mode = shipping_mode or shipping_modes.DEFAULT_MODE
 
     rows = []
     for rec in get_all_city_records():
-        is_live = active_key == (rec["state"], rec["city"])
-        geodesic_km = float(scored_pred.get("distance_km", rec["dist"])) if is_live else float(rec["dist"])
-        road_km = float(scored_pred["road_km"]) if is_live and scored_pred.get("road_source") == "osrm" else None
+        geodesic_km = float(rec["dist"])
+        road_km = None
         route = route_penalty.compute_route_penalty(geodesic_km, int(committed_days), rec["state"], mode, road_km)
         dist_km = route["road_km"]
         scanned = scan["items"].get((rec["state"], rec["city"])) if scan else None
@@ -145,7 +107,6 @@ def render_corridor_intelligence(
             "state": rec["state"],
             "city": rec["city"],
             "dist": dist_km,
-            "is_live": is_live,
             "terrain": route["terrain_class"],
             "min_days": route["min_days"],
             "days_needed": route["days_needed"],
@@ -162,10 +123,6 @@ def render_corridor_intelligence(
             "weather_pts": None,
             "scan_error": None,
         }
-        if is_live:
-            row["live_pct"] = round(float(scored_pred["risk_score_pct"]), 1)
-            row["precip"] = float(live_weather.get("worst_precip_mm") or 0.0)
-            row["wind"] = float(live_weather.get("worst_wind_kmh") or 0.0)
         if scanned and scanned["ok"]:
             result = scanned["result"]
             row.update(
@@ -184,8 +141,6 @@ def render_corridor_intelligence(
             )
         elif scanned:
             row["scan_error"] = scanned["error"]
-        elif is_live:
-            row["total_pct"] = row["live_pct"]
         else:
             row["total_pct"] = scoring.risk_score(0.0, route["total"], route["feasible"])
         if row["total_pct"] is not None:
@@ -193,80 +148,57 @@ def render_corridor_intelligence(
         rows.append(row)
 
     longest = max(rows, key=lambda r: r["dist"])
-    live_row = next((r for r in rows if r["is_live"]), None)
     n_states = len({r["state"] for r in rows})
     short_rows = [r for r in rows if r["days_short"] > 0]
     infeasible = sum(1 for r in rows if not r["feasible"])
 
-    with top_slot:
-        k1, k2, k3 = st.columns(3)
-        with k1:
-            st.markdown(
-                metric_tile("Tracked Hubs", str(len(rows)), f"Destination cities across {n_states} states", ACCENT),
-                unsafe_allow_html=True,
-            )
-        with k2:
+    k1, k2, k3 = st.columns(3)
+    with k1:
+        st.markdown(
+            metric_tile("Tracked Hubs", str(len(rows)), f"Destination cities across {n_states} states", ACCENT),
+            unsafe_allow_html=True,
+        )
+    with k2:
+        st.markdown(
+            metric_tile(
+                "Hubs Short of Days",
+                str(len(short_rows)),
+                f"{mode_text}{window_text} · {infeasible} infeasible · longest: {longest['city']} ({longest['dist']:,.0f} km)",
+                ACCENT,
+            ),
+            unsafe_allow_html=True,
+        )
+    with k3:
+        if scan:
+            critical = sum(1 for r in rows if r["status"] == scoring.STATUS_CRITICAL)
             st.markdown(
                 metric_tile(
-                    "Hubs Short of Days",
-                    str(len(short_rows)),
-                    f"{mode_text}{window_text} · {infeasible} infeasible · longest: {longest['city']} ({longest['dist']:,.0f} km)",
-                    ACCENT,
+                    "Network Scan",
+                    f"{len(scan['items']) - scan['failed']} scored",
+                    f"{critical} critical · {scan['failed']} failed · scanned {datetime.fromisoformat(scan['as_of']).strftime('%d %b, %H:%M')}",
+                    STATUS_FILL[scoring.STATUS_STABLE],
                 ),
-                unsafe_allow_html=True,
-            )
-        with k3:
-            if live_row:
-                live_status = scored_pred["status"]
-                st.markdown(
-                    metric_tile(
-                        "Live Delay Risk",
-                        f'<span style="color: {STATUS_COLORS[live_status]};">{"Infeasible" if not scored_pred["feasible"] else format(live_row["live_pct"], ".0f") + "%"}</span>',
-                        f'{live_row["city"]}: {live_status}',
-                        STATUS_FILL[live_status],
-                    ),
-                    unsafe_allow_html=True,
-                )
-            else:
-                st.markdown(
-                    metric_tile("Live Delay Risk", "Not scored", "Run an assessment on the Pre-Dispatch Risk Simulator", ACCENT),
-                    unsafe_allow_html=True,
-                )
-
-        if live_row:
-            total_order_value = float(sales) * int(qty)
-            live_score = float(scored_pred["risk_score_pct"])
-            sla_at_stake = total_order_value * SLA_PENALTY_RATE
-            live_cond = (
-                condition_label(live_row["precip"], live_row["wind"]) if weather_available else "Weather unavailable"
-            )
-            st.markdown(
-                f'<div class="intel-card">'
-                f'<div class="card-title">Live /predict Order Impact · {ORIGIN_HUB} → {hub_rec["city"]} ({hub_rec["state"]})</div>'
-                f'<div style="display:flex; flex-wrap:wrap; gap:24px; font-size:13.5px;">'
-                f'<div><strong>Live Delay Risk (estimate):</strong> <span style="color:{STATUS_COLORS[scored_pred["status"]]}; font-weight:700;">{"Infeasible" if not scored_pred["feasible"] else format(live_score, ".0f") + "%"}</span></div>'
-                f'<div><strong>Road Distance:</strong> {float(scored_pred["road_km"]):,.0f} km ({"OSRM" if scored_pred["road_source"] == "osrm" else "estimated"})</div>'
-                f'<div><strong>Window:</strong> {committed_days} days</div>'
-                f'<div><strong>Live Weather:</strong> {live_cond}</div>'
-                f'<div><strong>Order Value:</strong> ₹{total_order_value:,.0f}</div>'
-                f'<div><strong>SLA Penalty If Late ({SLA_PENALTY_RATE:.0%}):</strong> <span style="color:{CRIT_TEXT}; font-weight:700;">₹{sla_at_stake:,.0f}</span></div>'
-                f'<div><strong>Expedite Cost:</strong> ₹{EXPEDITE_COST_INR:,.0f}</div>'
-                f'</div>'
-                f'<div style="font-size:12px; margin-top:8px; color:{TEXT_SUB};">The {SLA_PENALTY_RATE:.0%} penalty rate and ₹{EXPEDITE_COST_INR:,.0f} expedite cost are planning assumptions. The risk is a planning estimate, not a probability, so no expected loss or ROI is calculated.</div>'
-                f'</div>',
                 unsafe_allow_html=True,
             )
         else:
             st.markdown(
-                f'<div class="intel-card">'
-                f'<div class="card-title">Live /predict Order Impact</div>'
-                f'<div style="font-size:13px; color:{TEXT_SUB};">'
-                f"No active live /predict score for the current order/route. Run an assessment on <strong>Pre-Dispatch Risk Simulator</strong> to view live model risk and SLA exposure here."
-                f"</div></div>",
+                metric_tile(
+                    "Network Scan",
+                    "Not run",
+                    "Changed since the last scan: run it again" if stale else "Press Run Network Scan above",
+                    ACCENT,
+                ),
                 unsafe_allow_html=True,
             )
 
-    st.markdown('<div style="height: 6px;"></div>', unsafe_allow_html=True)
+    if stale:
+        st.caption("The mode, transit window or dispatch date changed since the last scan. Run the scan again to refresh.")
+    if not scan:
+        st.markdown(
+            '<div class="scan-sub" style="margin:2px 0 10px 2px;">Until you run a scan the table shows days needed and window '
+            "risk only (no weather, estimated road distance). A scan adds route weather for every hub and OSRM road distances.</div>",
+            unsafe_allow_html=True,
+        )
     f_col1, f_col2 = st.columns([3, 2])
     with f_col1:
         state_filter = st.selectbox(
@@ -317,21 +249,16 @@ def render_corridor_intelligence(
             risk_cell = "<span class='sub' style='margin:0;'>Not scored yet</span>"
             tag = f"<span style='color:{TEXT_SUB};'>—</span>"
         else:
-            provisional = "" if (row["is_live"] or scan) else "<span class='sub'>route only, no weather</span>"
+            provisional = "" if scan else "<span class='sub'>route only, no weather</span>"
             shown = "Infeasible" if not row["feasible"] else f'{row["total_pct"]:.0f}%'
             risk_cell = (
                 f'<strong>{shown}</strong>'
                 f'<span class="mini-bar"><div style="width: {min(row["total_pct"] / SCORE_BAR_MAX * 100.0, 100)}%; background: {STATUS_FILL[row["status"]]};"></div></span>{provisional}'
             )
             tag = f'<span class="{STATUS_TAG_CLASS[row["status"]]}">{row["status"]}</span>'
-        src_badge = (
-            f' <span style="font-size:11px; color:{ACCENT}; font-weight:600;">(Live /predict)</span>'
-            if row["is_live"]
-            else ""
-        )
         rows_html += (
             f"<tr>"
-            f"<td><strong>{row['city']}</strong>{src_badge}"
+            f"<td><strong>{row['city']}</strong>"
             f"<span class='sub'>{row['state']} · {terrain_cell}</span></td>"
             f"<td><strong>{row['dist']:,.0f} km</strong><span class='sub'>{row['dist_src']}</span></td>"
             f"<td><strong>{row['days']}d</strong></td>"
@@ -387,13 +314,15 @@ def render_corridor_intelligence(
             "destination_city": r["city"],
             "terrain": TERRAIN_LABELS[r["terrain"]],
             "distance_km": r["dist"],
-            "required_km_per_day": r["speed"],
             "window_days": r["days"],
+            "min_days_needed": r["min_days"],
+            "days_short": r["days_short"],
+            "comfortable_days": r["rec_days"],
+            "feasible": r["feasible"],
             "route_penalty_pts": r["route_pts"],
             "weather_penalty_pts": r["weather_pts"],
             "est_risk_pct": r["total_pct"],
             "status": r["status"] or ("Scan failed" if r["scan_error"] else "Not scored yet"),
-            "is_live_predict": r["is_live"],
         }
         for r in filtered
     ]
