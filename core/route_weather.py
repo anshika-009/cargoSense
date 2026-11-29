@@ -12,15 +12,19 @@ Dispatch defaults to today and must fall inside the Open-Meteo forecast window (
 Each point-day goes through compute_weather_penalty(); points are averaged per route, then routes
 are averaged. Raw rain and wind are never averaged, only penalties. Nothing is invented: any
 failed forecast makes available False with a zero penalty.
-Live requests are throttled (one every MIN_INTERVAL_SECONDS across threads) and cached: route
+Live requests are lightly throttled (MIN_INTERVAL_SECONDS across threads) and cached: route
 geometry for ROUTE_CACHE_SECONDS, forecasts for FORECAST_CACHE_SECONDS. Failures are never cached.
 Caching and throttling apply only to the default HTTP client, so tests with fakes see neither.
 Used by: the API and experiments/compare_weather.py.
 """
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date, timedelta
 import math
 import threading
 import time
-from datetime import date, timedelta
+
+import requests
+from requests.adapters import HTTPAdapter
 
 from core.weather_penalty import compute_weather_penalty
 
@@ -28,21 +32,32 @@ OSRM_URL = "https://router.project-osrm.org/route/v1/driving/{lon1},{lat1};{lon2
 OPEN_METEO_URL = "https://api.open-meteo.com/v1/forecast"
 DAILY_FIELDS = "precipitation_sum,precipitation_probability_max,wind_speed_10m_max,temperature_2m_max"
 TIMEZONE = "Asia/Kolkata"
-TIMEOUT_SECONDS = 8
+TIMEOUT_SECONDS = 5
 SPACING_KM = 150.0
 MIN_POINTS = 3
-MAX_POINTS = 12
-MAX_ROUTES = 3
+MAX_POINTS = 10
+MAX_ROUTES = 2
 FORECAST_HORIZON_DAYS = 15
 EARTH_RADIUS_KM = 6371.0088
 FETCH_ERRORS = (OSError, ValueError, KeyError, IndexError, TypeError)
-MIN_INTERVAL_SECONDS = 0.25
+MIN_INTERVAL_SECONDS = 0.05
 ROUTE_CACHE_SECONDS = 24 * 3600
 FORECAST_CACHE_SECONDS = 3600
 
 _THROTTLE_LOCK = threading.Lock()
 _LAST_REQUEST = [0.0]
 _CACHE = {"routes": {}, "forecasts": {}}
+
+
+def _build_session(pool_size: int = 16) -> requests.Session:
+    session = requests.Session()
+    adapter = HTTPAdapter(pool_connections=pool_size, pool_maxsize=pool_size)
+    session.mount("http://", adapter)
+    session.mount("https://", adapter)
+    return session
+
+
+_SESSION = _build_session()
 
 
 def clear_cache():
@@ -70,10 +85,8 @@ def throttle():
 
 
 def default_http_get(url, params, timeout):
-    import requests
-
     throttle()
-    return requests.get(url, params=params, timeout=timeout)
+    return _SESSION.get(url, params=params, timeout=timeout)
 
 
 def haversine_km(a, b):
@@ -82,10 +95,12 @@ def haversine_km(a, b):
     return 2 * EARTH_RADIUS_KM * math.asin(math.sqrt(h))
 
 
-def straight_line(origin, destination, steps=40):
+def straight_line(origin, destination, steps=30):
     return [
-        (origin[0] + (destination[0] - origin[0]) * i / steps,
-         origin[1] + (destination[1] - origin[1]) * i / steps)
+        (
+            origin[0] + (destination[0] - origin[0]) * i / steps,
+            origin[1] + (destination[1] - origin[1]) * i / steps,
+        )
         for i in range(steps + 1)
     ]
 
@@ -100,7 +115,7 @@ def fetch_route_options(origin, destination, http_get=default_http_get):
         if cached is not None:
             return cached, "osrm"
     url = OSRM_URL.format(lon1=origin[1], lat1=origin[0], lon2=destination[1], lat2=destination[0])
-    params = {"alternatives": "true", "overview": "simplified", "geometries": "geojson"}
+    params = {"alternatives": "true" if MAX_ROUTES > 1 else "false", "overview": "simplified", "geometries": "geojson"}
     try:
         response = http_get(url, params, TIMEOUT_SECONDS)
         response.raise_for_status()
@@ -208,10 +223,16 @@ def check_window(transit_days, dispatch, today):
 
 def unavailable(reason, routes_source="none", road_km=None, road_hours=None):
     return {
-        "available": False, "reason": reason, "route_source": routes_source,
-        "road_km": road_km, "road_hours": road_hours,
-        "penalty_mean": 0.0, "penalty_split": {"rain": 0.0, "wind": 0.0, "heat": 0.0},
-        "penalty_worst": 0.0, "worst_point": None, "routes": [],
+        "available": False,
+        "reason": reason,
+        "route_source": routes_source,
+        "road_km": road_km,
+        "road_hours": road_hours,
+        "penalty_mean": 0.0,
+        "penalty_split": {"rain": 0.0, "wind": 0.0, "heat": 0.0},
+        "penalty_worst": 0.0,
+        "worst_point": None,
+        "routes": [],
         "averages": {"precip_mm": None, "wind_kmh": None, "temp_c": None},
     }
 
@@ -225,31 +246,51 @@ def summarise(route_results):
     return points, split
 
 
+def _score_single_option(option, transit_days, dispatch, arrival, http_get):
+    sampled = sample_route(option["points"])
+    daily_list = fetch_point_forecasts(
+        [p for p, _ in sampled], dispatch + timedelta(days=1), arrival, http_get
+    )
+    scored = []
+    for (point, fraction), daily in zip(sampled, daily_list):
+        day = day_for_fraction(fraction, transit_days, dispatch)
+        penalty, (precip, wind, temp) = point_penalty(daily, day)
+        scored.append({
+            "lat": point[0],
+            "lon": point[1],
+            "date": day.isoformat(),
+            "fraction": round(fraction, 2),
+            "precip_mm": precip,
+            "wind_kmh": wind,
+            "temp_c": temp,
+            "penalty": penalty["total"],
+            "rain": penalty["rain"],
+            "wind": penalty["wind"],
+            "heat": penalty["heat"],
+        })
+    return {
+        "mean": round(sum(s["penalty"] for s in scored) / len(scored), 1),
+        "points": scored,
+    }
+
+
 def get_route_weather(origin, destination, transit_days, dispatch_date=None, http_get=default_http_get, today=None):
     today = today or date.today()
     dispatch = dispatch_date or today
     arrival = check_window(transit_days, dispatch, today)
     options, source = fetch_route_options(origin, destination, http_get)
     road_km, road_hours = options[0]["distance_km"], options[0]["duration_h"]
-    route_results = []
     try:
-        for option in options:
-            sampled = sample_route(option["points"])
-            daily_list = fetch_point_forecasts(
-                [p for p, _ in sampled], dispatch + timedelta(days=1), arrival, http_get
-            )
-            scored = []
-            for (point, fraction), daily in zip(sampled, daily_list):
-                day = day_for_fraction(fraction, transit_days, dispatch)
-                penalty, (precip, wind, temp) = point_penalty(daily, day)
-                scored.append({
-                    "lat": point[0], "lon": point[1], "date": day.isoformat(), "fraction": round(fraction, 2),
-                    "precip_mm": precip, "wind_kmh": wind, "temp_c": temp, "penalty": penalty["total"],
-                    "rain": penalty["rain"], "wind": penalty["wind"], "heat": penalty["heat"],
-                })
-            route_results.append({
-                "mean": round(sum(s["penalty"] for s in scored) / len(scored), 1), "points": scored,
-            })
+        if len(options) > 1:
+            with ThreadPoolExecutor(max_workers=len(options)) as pool:
+                route_results = list(
+                    pool.map(
+                        lambda opt: _score_single_option(opt, transit_days, dispatch, arrival, http_get),
+                        options,
+                    )
+                )
+        else:
+            route_results = [_score_single_option(options[0], transit_days, dispatch, arrival, http_get)]
     except FETCH_ERRORS as error:
         result = unavailable(f"{error.__class__.__name__}: {error}", source, road_km, road_hours)
         result.update(dispatch_date=dispatch, arrival_date=arrival)
@@ -257,12 +298,18 @@ def get_route_weather(origin, destination, transit_days, dispatch_date=None, htt
     points, split = summarise(route_results)
     worst = max(points, key=lambda s: s["penalty"])
     return {
-        "available": True, "reason": None, "route_source": source,
-        "road_km": road_km, "road_hours": road_hours,
-        "dispatch_date": dispatch, "arrival_date": arrival,
+        "available": True,
+        "reason": None,
+        "route_source": source,
+        "road_km": road_km,
+        "road_hours": road_hours,
+        "dispatch_date": dispatch,
+        "arrival_date": arrival,
         "penalty_mean": round(sum(r["mean"] for r in route_results) / len(route_results), 1),
         "penalty_split": split,
-        "penalty_worst": worst["penalty"], "worst_point": worst, "routes": route_results,
+        "penalty_worst": worst["penalty"],
+        "worst_point": worst,
+        "routes": route_results,
         "averages": {
             "precip_mm": mean([p["precip_mm"] for p in points]),
             "wind_kmh": mean([p["wind_kmh"] for p in points]),
