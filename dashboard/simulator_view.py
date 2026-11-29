@@ -96,7 +96,7 @@ def render_shipment_summary_card(
         route_note = "road, OSRM" if current_pred["road_source"] == "osrm" else "road, estimated"
     else:
         arrival_text = (dispatch + timedelta(days=int(current_days))).strftime("%d %b %Y")
-        window_text = "--"
+        window_text = f'{dispatch.strftime("%d %b")} to {arrival_text}'
         route_km = active_hub_rec["dist"]
         route_note = "straight line"
 
