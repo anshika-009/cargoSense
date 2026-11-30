@@ -57,28 +57,28 @@ STATUS_COLORS = {
     STATUS_STABLE: OK_TEXT,
     STATUS_MODERATE: MOD_TEXT,
     STATUS_CRITICAL: CRIT_TEXT,
-    STATUS_INFEASIBLE: "#881337",
+    STATUS_INFEASIBLE: "#475569",
 }
 
 STATUS_FILL = {
     STATUS_STABLE: "#10b981",
     STATUS_MODERATE: "#f59e0b",
     STATUS_CRITICAL: "#f43f5e",
-    STATUS_INFEASIBLE: "#881337",
+    STATUS_INFEASIBLE: "#64748b",
 }
 
 STATUS_FILL_RGB = {
     STATUS_STABLE: [16, 185, 129],
     STATUS_MODERATE: [245, 158, 11],
     STATUS_CRITICAL: [244, 63, 94],
-    STATUS_INFEASIBLE: [136, 19, 55],
+    STATUS_INFEASIBLE: [100, 116, 139],
 }
 
 STATUS_TAG_CLASS = {
     STATUS_STABLE: "tag-ok",
     STATUS_MODERATE: "tag-mod",
     STATUS_CRITICAL: "tag-crit",
-    STATUS_INFEASIBLE: "tag-crit",
+    STATUS_INFEASIBLE: "tag-inf",
 }
 
 
@@ -155,8 +155,8 @@ def generate_mitigation_action(active_status: str, payload: dict, weather_info: 
     wind_val = weather_info.get("wind") or 0.0
     if active_status == STATUS_INFEASIBLE:
         return (
-            '<div class="mitigation-box" style="border-left: 4px solid #881337; background: rgba(136, 19, 55, 0.14);">'
-            '<div style="font-weight: 800; text-transform: uppercase; letter-spacing: 0.8px; font-size: 11px; color: #881337; margin-bottom: 6px;">'
+            '<div class="mitigation-box" style="border-left: 4px solid #475569; background: rgba(71, 85, 105, 0.12);">'
+            '<div style="font-weight: 800; text-transform: uppercase; letter-spacing: 0.8px; font-size: 11px; color: #475569; margin-bottom: 6px;">'
             "Window Cannot Be Met"
             "</div>"
             '<ul style="margin: 0; padding-left: 18px; line-height: 1.5; font-size: 12.5px;">'
@@ -976,6 +976,77 @@ div[data-testid="stDeckGlJsonChart"] {{
 
 .st-key-scan_window_mode label:has(input:checked) p {{
     color: {ACCENT} !important;
+}}
+
+.tag-inf {{
+    display: inline-block;
+    background: rgba(71, 85, 105, 0.12);
+    color: #334155 !important;
+    border: 1px dashed rgba(71, 85, 105, 0.65);
+    padding: 2px 10px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 800;
+}}
+
+/* Page switch: no dimming while Streamlit reruns, and the new page fades in. */
+[data-stale="true"] {{
+    opacity: 1 !important;
+    transition: none !important;
+}}
+
+.st-key-page_corridor,
+.st-key-page_simulator {{
+    animation: page-in 0.32s ease-out both;
+}}
+
+@keyframes page-in {{
+    from {{ opacity: 0; transform: translateY(8px); }}
+    to {{ opacity: 1; transform: none; }}
+}}
+
+.st-key-workspace_view div[role="radiogroup"] {{
+    gap: 8px !important;
+    flex-wrap: nowrap !important;
+}}
+
+.st-key-workspace_view label[data-baseweb="radio"],
+.st-key-workspace_view label[data-testid="stRadioOption"] {{
+    display: flex;
+    box-sizing: border-box;
+    align-items: center;
+    justify-content: center;
+    margin: 0 !important;
+    padding: 8px 18px !important;
+    border: 1.5px solid {BORDER_CARD};
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.7);
+    cursor: pointer;
+    transition: background 0.15s ease, border-color 0.15s ease;
+}}
+
+.st-key-workspace_view label[data-baseweb="radio"] > div:first-child,
+.st-key-workspace_view label[data-testid="stRadioOption"] > div > div:first-child:not([data-testid]) {{
+    display: none !important;
+}}
+
+.st-key-workspace_view label:hover {{
+    border-color: {ACCENT};
+}}
+
+.st-key-workspace_view label:has(input:checked) {{
+    background: {ACCENT_SOFT};
+    border-color: {ACCENT};
+}}
+
+.st-key-workspace_view label:has(input:checked) p {{
+    color: {ACCENT} !important;
+    font-weight: 700;
+}}
+
+.st-key-workspace_view label p {{
+    white-space: nowrap;
+    margin: 0 !important;
 }}
 
 .tag-crit {{

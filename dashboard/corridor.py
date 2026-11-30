@@ -25,6 +25,7 @@ from core.states_cities import ORIGIN_HUB, get_all_city_records
 from dashboard.api_client import run_network_scan, scan_key
 from dashboard.theme import (
     ACCENT,
+    STATUS_COLORS,
     STATUS_FILL,
     STATUS_TAG_CLASS,
     TEXT_SUB,
@@ -181,8 +182,6 @@ def render_corridor_intelligence(
                 )
             elif scanned:
                 row["scan_error"] = scanned["error"]
-            else:
-                row["total_pct"] = scoring.risk_score(0.0, route["total"], route["feasible"])
             if row["total_pct"] is not None:
                 row["status"] = status_from_risk(row["total_pct"], row["feasible"])
             rows.append(row)
@@ -199,15 +198,26 @@ def render_corridor_intelligence(
                 unsafe_allow_html=True,
             )
         with k2:
-            st.markdown(
-                metric_tile(
-                    "Hubs Short of Days",
-                    str(len(short_rows)),
-                    f"{mode_text}{window_text} · {infeasible} infeasible · longest: {longest['city']} ({longest['dist']:,.0f} km)",
-                    ACCENT,
-                ),
-                unsafe_allow_html=True,
-            )
+            if scan:
+                st.markdown(
+                    metric_tile(
+                        "Hubs Short of Days",
+                        str(len(short_rows)),
+                        f"{mode_text}{window_text} · {infeasible} infeasible · longest: {longest['city']} ({longest['dist']:,.0f} km)",
+                        ACCENT,
+                    ),
+                    unsafe_allow_html=True,
+                )
+            else:
+                st.markdown(
+                    metric_tile(
+                        "Longest Corridor",
+                        f"{longest['dist']:,.0f} km",
+                        f"{longest['city']} · {mode_text}{window_text}",
+                        ACCENT,
+                    ),
+                    unsafe_allow_html=True,
+                )
         with k3:
             if scan:
                 critical = sum(1 for r in rows if r["status"] == scoring.STATUS_CRITICAL)
@@ -235,12 +245,12 @@ def render_corridor_intelligence(
             st.caption("The mode, transit window or dispatch date changed since the last scan. Run the scan again to refresh.")
         if not scan:
             st.markdown(
-                '<div class="scan-sub" style="margin:2px 0 10px 2px;">Until you run a scan the table shows days needed and window '
-                "risk only (no weather, estimated road distance). A scan adds route weather for every hub and OSRM road distances.</div>",
+                '<div class="scan-sub" style="margin:2px 0 10px 2px;">Until you run a scan the table shows distance and days needed '
+                "only (no weather, risk or status; estimated road distance). A scan adds route weather, risk and OSRM road distances for every hub.</div>",
                 unsafe_allow_html=True,
             )
 
-        f_col1, f_col2 = st.columns([3, 2])
+        f_col1, f_col2, f_col3 = st.columns([3, 2, 1.7], vertical_alignment="center")
         with f_col1:
             state_filter = st.selectbox(
                 "State",
@@ -248,11 +258,14 @@ def render_corridor_intelligence(
                 label_visibility="collapsed",
             )
         with f_col2:
-            hub_sort = st.selectbox(
-                "Sort Order",
-                ["Highest Estimated Risk", "Most Days Short", "Furthest Distance", "State / City (A-Z)"],
-                label_visibility="collapsed",
-            )
+            sort_options = (["Highest Estimated Risk"] if scan else []) + [
+                "Most Days Short",
+                "Furthest Distance",
+                "State / City (A-Z)",
+            ]
+            if st.session_state.get("hub_sort") not in sort_options:
+                st.session_state.pop("hub_sort", None)
+            hub_sort = st.selectbox("Sort Order", sort_options, key="hub_sort", label_visibility="collapsed")
 
         filtered = [r for r in rows if state_filter == "All states" or r["state"] == state_filter]
         if hub_sort == "Highest Estimated Risk":
@@ -281,7 +294,10 @@ def render_corridor_intelligence(
                 short_text = f"{row['days'] - row['min_days']}d to spare"
             else:
                 short_text = "no spare"
-            days_cell = f"<strong>{row['min_days']}d</strong><span class='sub'>{short_text} · comfortable {row['rec_days']}d</span>"
+            if scan:
+                days_cell = f"<strong>{row['min_days']}d</strong><span class='sub'>{short_text} · comfortable {row['rec_days']}d</span>"
+            else:
+                days_cell = f"<strong>{row['min_days']}d</strong><span class='sub'>comfortable {row['rec_days']}d</span>"
             if row["weather_pts"] == "unavailable":
                 weather_cell = "<span class='sub' style='margin:0;'>unavailable</span>"
             elif row["weather_pts"] is None:
@@ -292,14 +308,18 @@ def render_corridor_intelligence(
                 risk_cell = "<span class='sub' style='margin:0;'>Not scored</span>"
                 tag = f"<span style='color:{TEXT_SUB};' title='{html.escape(str(row['scan_error']), quote=True)}'>Scan failed</span>"
             elif row["total_pct"] is None:
-                risk_cell = "<span class='sub' style='margin:0;'>Not scored yet</span>"
+                risk_cell = "<span class='sub' style='margin:0;'>—</span>"
                 tag = f"<span style='color:{TEXT_SUB};'>—</span>"
-            else:
-                provisional = "" if scan else "<span class='sub'>route only, no weather</span>"
-                shown = "Infeasible" if not row["feasible"] else f'{row["total_pct"]:.0f}%'
+            elif not row["feasible"]:
                 risk_cell = (
-                    f'<strong>{shown}</strong>'
-                    f'<span class="mini-bar"><div style="width: {min(row["total_pct"] / SCORE_BAR_MAX * 100.0, 100)}%; background: {STATUS_FILL[row["status"]]};"></div></span>{provisional}'
+                    f"<strong style='color:{STATUS_COLORS[row['status']]};'>Infeasible</strong>"
+                    f"<span class='sub'>needs {row['min_days']}d · comfortable {row['rec_days']}d</span>"
+                )
+                tag = f'<span class="{STATUS_TAG_CLASS[row["status"]]}">{row["status"]}</span>'
+            else:
+                risk_cell = (
+                    f'<strong>{row["total_pct"]:.0f}%</strong>'
+                    f'<span class="mini-bar"><div style="width: {min(row["total_pct"] / SCORE_BAR_MAX * 100.0, 100)}%; background: {STATUS_FILL[row["status"]]};"></div></span>'
                 )
                 tag = f'<span class="{STATUS_TAG_CLASS[row["status"]]}">{row["status"]}</span>'
             rows_html_parts.append(
@@ -359,8 +379,14 @@ def render_corridor_intelligence(
             f"<tbody>{rows_html}</tbody>"
             f"</table></div>"
             f'<div class="table-note">{note}'
-            f"Delay risk is a planning estimate from rules, not a measured probability. Days needed = handling + road distance ÷ the mode's speed "
-            f"(slower on hill and ghat routes). Infeasible means the window is far shorter than the days needed. All values are assumptions, not learned.</div></div>",
+            f"Days needed = handling + road distance ÷ the mode's speed (slower on hill and ghat routes). "
+            + (
+                "Delay risk is a planning estimate from rules, not a measured probability. Infeasible means the window is far "
+                "shorter than the days needed. "
+                if scan
+                else ""
+            )
+            + "All values are assumptions, not learned.</div></div>",
             unsafe_allow_html=True,
         )
 
@@ -385,10 +411,11 @@ def render_corridor_intelligence(
             for r in filtered
         ]
         csv_bytes = pd.DataFrame(export_rows).to_csv(index=False).encode("utf-8")
-        st.download_button(
-            label="Export Corridors Dispatch CSV",
-            data=csv_bytes,
-            file_name=f"cargosense_corridors_{datetime.now().strftime('%Y%m%d_%H%M')}.csv",
-            mime="text/csv",
-            use_container_width=True,
-        )
+        with f_col3:
+            st.download_button(
+                label="Export Corridors Dispatch CSV",
+                data=csv_bytes,
+                file_name=f"cargosense_corridors_{datetime.now().strftime('%Y%m%d_%H%M')}.csv",
+                mime="text/csv",
+                use_container_width=True,
+            )

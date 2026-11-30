@@ -95,7 +95,7 @@ class CorridorPageTests(unittest.TestCase):
         at = self.open_page()
         self.assertFalse(at.exception)
         before = " ".join(m.value for m in at.markdown)
-        self.assertIn("window risk only", before)
+        self.assertIn("days needed only", before)
         self.assertNotIn("ML base risk", before)
         next(b for b in at.button if b.label == "Run Network Scan").click().run()
         self.assertFalse(at.exception)
@@ -104,6 +104,20 @@ class CorridorPageTests(unittest.TestCase):
         self.assertIn("Weather added points at", after)
         self.assertNotIn("ML base risk", after)
         self.assertEqual(after.count("<tr>"), len(get_all_city_records()) + 1)
+
+    def test_no_risk_or_status_before_a_scan_and_infeasible_is_not_styled_as_critical(self):
+        at = self.open_page()
+        at.slider[0].set_value(1).run()
+        before = " ".join(m.value for m in at.markdown if "<style>" not in m.value and ("<table" in m.value or 'class="metric-tile"' in m.value))
+        for word in ("INFEASIBLE WINDOW", "Infeasible", "CRITICAL SLA RISK", "tag-crit", "tag-inf"):
+            self.assertNotIn(word, before)
+        self.assertNotIn("Highest Estimated Risk", [o for s in at.selectbox for o in s.options])
+        next(b for b in at.button if b.label == "Run Network Scan").click().run()
+        self.assertFalse(at.exception)
+        after = " ".join(m.value for m in at.markdown if "<style>" not in m.value and ("<table" in m.value or 'class="metric-tile"' in m.value))
+        self.assertIn('class="tag-inf">INFEASIBLE WINDOW', after)
+        self.assertNotIn('class="tag-crit">INFEASIBLE WINDOW', after)
+        self.assertIn("Highest Estimated Risk", [o for s in at.selectbox for o in s.options])
 
     def test_changing_inputs_marks_scan_stale(self):
         at = self.open_page()
