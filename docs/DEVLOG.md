@@ -383,6 +383,7 @@ A record of what we built, why, and what we rejected, organised by feature. With
 **Log:**
 
 - 2026-11-29: All of the above. The leakage demo was run with scikit-learn's HistGradientBoostingClassifier because XGBoost was not installed in the build environment; rerun it locally to repeat with XGBoost. The dashboard, API and full test suite were not run in the build environment; run `python -m scripts.preflight` and `python -m unittest discover -s tests -t . -v` locally.
+- 2026-11-29: Added Srinagar and Jammu (Jammu and Kashmir) to the hub list, so there are 48 hubs. Added a SNOW weather label (`condition_label` takes an optional temperature; SNOW when max temp is 2 °C or below with 1 mm or more of precipitation) with a snowflake emoji in the dashboard; `worst_temp_c` was added to the API's weather values (optional, default null). The penalty is unchanged. Sidebar method text now sits in collapsed expanders. `tests/test_map_cache.py` now expects 48 hubs; new `tests/test_snow_label.py`.
 - Resolved from section 13's Open list: the old README sections and example JSON, and the ML tests that needed `requirements-ml.txt`.
 
 **Open:** commit `data/india_states_v2.json`; record the backup video; rerun the leakage demo with XGBoost if wanted.

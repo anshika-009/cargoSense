@@ -64,35 +64,34 @@ def render_ml_reference():
 def render_method_sidebar():
     with st.sidebar:
         st.markdown("### How the estimate is built")
-        st.caption(
-            "Delay risk = window risk + weather, as a planning estimate. It is not a measured probability of being "
-            "late, and the numbers below are assumptions, not learned or validated."
-        )
-        st.markdown("**Days needed**")
-        st.write("Handling days + road distance ÷ (mode speed × terrain factor).")
-        for mode in shipping_modes.MODES:
-            rule = shipping_modes.mode_rule(mode)
-            st.write(f"{mode}: {rule['km_per_day']:,.0f} km/day, {rule['handling_days']:g} handling day(s)")
-        speeds = route_penalty.TERRAIN_SPEED
-        st.write(
-            f"Terrain speed: Himalayan {speeds['himalayan']:.0%}, Ghats {speeds['ghats']:.0%}, "
-            f"Coastal {speeds['coastal']:.0%}, Plains {speeds['plains']:.0%} "
-            f"(eased in over {route_penalty.TERRAIN_FULL_AT_KM:g} km)"
-        )
-        st.markdown("**Window risk**")
-        st.write(
-            f"Promised days ÷ days needed. {route_penalty.COMFORT_COVERAGE:g}× or more: 0 pts. "
-            f"Exactly enough: {route_penalty.interpolate(1.0, route_penalty.COVERAGE_POINTS):g} pts. "
-            f"Below {route_penalty.INFEASIBLE_BELOW:g}×: shown as Infeasible."
-        )
-        st.markdown("**Weather**")
-        st.write("Up to 25 pts, from the forecast along the route (needs a scan).")
-        st.markdown("**Status bands**")
-        st.write(
-            f"Stable below {scoring.MODERATE_THRESHOLD:g}, Moderate {scoring.MODERATE_THRESHOLD:g} to "
-            f"{scoring.CRITICAL_THRESHOLD:g}, Critical {scoring.CRITICAL_THRESHOLD:g} and above, "
-            f"Infeasible when the window is far too short. Scores stop at {scoring.MAX_SCORE:g}."
-        )
+        st.caption("A planning estimate in points, not a measured probability. Every number is an assumption.")
+        with st.expander("Scoring rules"):
+            speeds = route_penalty.TERRAIN_SPEED
+            mode_speeds = " · ".join(
+                f"{mode} {shipping_modes.mode_rule(mode)['km_per_day']:,.0f}" for mode in shipping_modes.MODES
+            )
+            mode_handling = " · ".join(
+                f"{shipping_modes.mode_rule(mode)['handling_days']:g}" for mode in shipping_modes.MODES
+            )
+            st.write("**Days needed** = handling days + road km ÷ (mode speed × terrain factor)")
+            st.caption(f"Speed, km/day: {mode_speeds}")
+            st.caption(f"Handling days, same order: {mode_handling}")
+            st.caption(
+                f"Terrain factor: Himalayan {speeds['himalayan']:.0%} · Ghats {speeds['ghats']:.0%} · "
+                f"Coastal {speeds['coastal']:.0%} · Plains {speeds['plains']:.0%}"
+            )
+            st.write("**Window risk** = promised days ÷ days needed")
+            st.caption(
+                f"{route_penalty.COMFORT_COVERAGE:g}× or more: 0 pts · exactly enough: "
+                f"{route_penalty.interpolate(1.0, route_penalty.COVERAGE_POINTS):g} pts · "
+                f"below {route_penalty.INFEASIBLE_BELOW:g}×: Infeasible"
+            )
+            st.write("**Weather** adds up to 25 pts from the route forecast (needs a scan)")
+            st.write(
+                f"**Bands:** Stable below {scoring.MODERATE_THRESHOLD:g} · Moderate "
+                f"{scoring.MODERATE_THRESHOLD:g} to {scoring.CRITICAL_THRESHOLD:g} · Critical "
+                f"{scoring.CRITICAL_THRESHOLD:g}+ · scores stop at {scoring.MAX_SCORE:g}"
+            )
         render_ml_reference()
 
 

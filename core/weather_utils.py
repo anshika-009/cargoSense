@@ -34,7 +34,13 @@ def clear_cache():
     _CACHE.clear()
 
 
-def condition_label(precip_mm, wind_kmh):
+SNOW_MAX_TEMP_C = 2.0
+SNOW_MIN_PRECIP_MM = 1.0
+
+
+def condition_label(precip_mm, wind_kmh, temp_c=None):
+    if temp_c is not None and temp_c <= SNOW_MAX_TEMP_C and precip_mm >= SNOW_MIN_PRECIP_MM:
+        return "SNOW"
     if precip_mm >= 64.5:
         return "HEAVY RAIN"
     if precip_mm >= 15.6:
@@ -86,7 +92,7 @@ def read_forecast(payload, arrival):
         "precip_prob_pct": prob,
         "wind_kmh": wind,
         "temp_c": temp,
-        "condition": condition_label(precip, wind),
+        "condition": condition_label(precip, wind, temp),
         "penalty": compute_weather_penalty(precip, wind, temp_c=temp, precip_prob_pct=prob),
     }
 
