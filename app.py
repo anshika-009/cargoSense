@@ -10,8 +10,6 @@ from dashboard.simulator_view import render_simulator_page
 from core.states_cities import INDIA_STATES_CITIES, ORIGIN_HUB, get_hub_record
 from dashboard.theme import apply_theme_and_header
 
-ORDER_VALUE_HELP = "Used for order value and SLA exposure only. It does not change the delay-risk score."
-
 st.set_page_config(
     page_title="CargoSense — 3D Telemetry & Route Analysis",
     page_icon="⚡",
@@ -139,11 +137,11 @@ with page, st.container(border=True, key="console"):
 
         c_qty, c_sales, c_price, c_date, c_run = st.columns([1.0, 1.2, 1.2, 1.5, 1.6], vertical_alignment="bottom")
         with c_qty:
-            st.number_input("Quantity", min_value=1, step=1, key="qty_input", help=ORDER_VALUE_HELP)
+            st.number_input("Quantity", min_value=1, step=1, key="qty_input")
         with c_sales:
-            st.number_input("Sales (₹)", min_value=0.0, step=100.0, key="sales_input", help=ORDER_VALUE_HELP)
+            st.number_input("Sales (₹)", min_value=0.0, step=100.0, key="sales_input")
         with c_price:
-            st.number_input("Price (₹)", min_value=0.0, step=100.0, key="price_input", help=ORDER_VALUE_HELP)
+            st.number_input("Price (₹)", min_value=0.0, step=100.0, key="price_input")
         with c_date:
             dispatch_date = date_input()
         with c_run:
