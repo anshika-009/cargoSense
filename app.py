@@ -71,28 +71,32 @@ def date_input():
 
 
 def view_input():
-    return st.selectbox(
+    # Same place on both pages, so switching pages does not move the control under the cursor.
+    return st.radio(
         "Workspace View",
         ["Pre-Dispatch Risk Simulator", "Network Corridor Intelligence"],
         key="workspace_view",
+        horizontal=True,
+        label_visibility="collapsed",
     )
 
 
 run_clicked = False
 scan_clicked = False
 
-with st.container(border=True, key="console"):
+nav_choice = view_input()
+page = st.container(key="page_corridor" if is_corridor else "page_simulator")
+
+with page, st.container(border=True, key="console"):
     if is_corridor:
         # The scan covers every hub, and the score does not use quantity, sales or price, so only these four matter.
-        c_mode, c_days, c_date, c_view, c_scan = st.columns([1.3, 1.5, 1.3, 1.6, 1.3], vertical_alignment="bottom")
+        c_mode, c_days, c_date, c_scan = st.columns([1.4, 1.8, 1.4, 1.4], vertical_alignment="bottom")
         with c_mode:
             shipping_mode = mode_input()
         with c_days:
             committed_days = days_input()
         with c_date:
             dispatch_date = date_input()
-        with c_view:
-            nav_choice = view_input()
         with c_scan:
             scan_clicked = st.button("Run Network Scan", type="primary", use_container_width=True, key="run_scan")
         selected_state = st.session_state.get("dest_state")
@@ -133,7 +137,7 @@ with st.container(border=True, key="console"):
         with c_days:
             committed_days = days_input()
 
-        c_qty, c_sales, c_price, c_date, c_view, c_run = st.columns([1.0, 1.1, 1.1, 1.3, 1.6, 1.5], vertical_alignment="bottom")
+        c_qty, c_sales, c_price, c_date, c_run = st.columns([1.0, 1.2, 1.2, 1.5, 1.6], vertical_alignment="bottom")
         with c_qty:
             st.number_input("Quantity", min_value=1, step=1, key="qty_input", help=ORDER_VALUE_HELP)
         with c_sales:
@@ -142,8 +146,6 @@ with st.container(border=True, key="console"):
             st.number_input("Price (₹)", min_value=0.0, step=100.0, key="price_input", help=ORDER_VALUE_HELP)
         with c_date:
             dispatch_date = date_input()
-        with c_view:
-            nav_choice = view_input()
         with c_run:
             run_clicked = st.button("Run Risk Assessment", type="primary", use_container_width=True, key="run_assessment")
 
@@ -204,26 +206,27 @@ what_if_data = (
 if nav_choice == "Network Corridor Intelligence":
     render_method_sidebar()
 
-if nav_choice == "Pre-Dispatch Risk Simulator":
-    render_simulator_page(
-        active_hub=active_hub,
-        committed_days=committed_days,
-        shipping_mode=shipping_mode,
-        prediction=prediction,
-        what_if_data=what_if_data,
-        dispatch_date=dispatch_date,
-        order_quantity=order_quantity,
-        sales_per_customer=sales_per_customer,
-        product_price=product_price,
-        expected_payload=expected_payload,
-    )
-else:
-    render_corridor_intelligence(
-        committed_days,
-        qty=order_quantity,
-        sales=sales_per_customer,
-        shipping_mode=shipping_mode,
-        price=product_price,
-        dispatch_date=dispatch_date,
-        scan_clicked=scan_clicked,
-    )
+with page:
+    if nav_choice == "Pre-Dispatch Risk Simulator":
+        render_simulator_page(
+            active_hub=active_hub,
+            committed_days=committed_days,
+            shipping_mode=shipping_mode,
+            prediction=prediction,
+            what_if_data=what_if_data,
+            dispatch_date=dispatch_date,
+            order_quantity=order_quantity,
+            sales_per_customer=sales_per_customer,
+            product_price=product_price,
+            expected_payload=expected_payload,
+        )
+    else:
+        render_corridor_intelligence(
+            committed_days,
+            qty=order_quantity,
+            sales=sales_per_customer,
+            shipping_mode=shipping_mode,
+            price=product_price,
+            dispatch_date=dispatch_date,
+            scan_clicked=scan_clicked,
+        )
