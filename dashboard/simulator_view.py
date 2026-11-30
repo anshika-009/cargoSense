@@ -39,6 +39,65 @@ def gauge_html(value_text, sub_text, pct, color):
     )
 
 
+def _estimate_map_height(
+    active_hub_rec,
+    current_days,
+    current_pred,
+    current_what_if,
+    active_status,
+    min_needed_days,
+):
+    if not active_hub_rec:
+        return 500
+
+    height = 480
+    if current_pred:
+        height += 48
+        if current_what_if:
+            height += 52
+        height += 90
+
+        if active_status != STATUS_STABLE:
+            height += 52
+            if current_days < MAX_WINDOW_DAYS and min_needed_days > current_days:
+                height += 46
+
+    return max(500, min(height, 860))
+
+
+def _render_map_footer(active_hub_rec, current_days, current_pred, dispatch):
+    if not active_hub_rec:
+        strip_text = (
+            f"Origin: {ORIGIN_HUB} · Select a destination and run an assessment to inspect corridor telemetry."
+        )
+    elif current_pred:
+        route_src = (
+            "OSRM road corridor" if current_pred.get("road_source") == "osrm" else "Estimated road path"
+        )
+        dist_km = float(current_pred.get("road_km", active_hub_rec["dist"]))
+        disp_str = date.fromisoformat(str(current_pred["weather_dispatch_date"])).strftime("%d %b")
+        arr_str = date.fromisoformat(str(current_pred["weather_arrival_date"])).strftime("%d %b %Y")
+        strip_text = (
+            f"{ORIGIN_HUB} → {active_hub_rec['city']} · {dist_km:,.0f} km ({route_src}) · "
+            f"Window: {disp_str} to {arr_str} ({current_days}d)"
+        )
+    else:
+        arr_str = (dispatch + timedelta(days=int(current_days))).strftime("%d %b %Y")
+        strip_text = (
+            f"{ORIGIN_HUB} → {active_hub_rec['city']} · {float(active_hub_rec['dist']):,.0f} km · "
+            f"Window: {dispatch.strftime('%d %b')} to {arr_str} ({current_days}d)"
+        )
+
+    st.markdown(
+        f'<div style="display:flex; justify-content:space-between; align-items:center; '
+        f'padding:8px 12px; margin-top:8px; border-radius:8px; '
+        f'background:rgba(128,128,128,0.08); font-size:12px; color:{TEXT_SUB};">'
+        f'<span>{strip_text}</span>'
+        f'</div>',
+        unsafe_allow_html=True,
+    )
+
+
 def render_shipment_summary_card(
     active_hub_rec,
     current_days,
@@ -60,7 +119,6 @@ def render_shipment_summary_card(
             f'</div>'
             f'<div class="left-summary-route" style="color: {TEXT_SUB};">From {ORIGIN_HUB} → Select Destination</div>'
             f'{gauge_html("--", "no score yet", 0, TEXT_SUB)}'
-            f'<div class="left-stat-row"><span class="left-stat-label">Delay Risk (estimate)</span><span class="left-stat-val">--</span></div>'
             f'<div class="left-stat-row"><span class="left-stat-label">Weather Penalty (route avg)</span><span class="left-stat-val">--</span></div>'
             f'<div class="left-stat-row"><span class="left-stat-label">Route Distance</span><span class="left-stat-val">--</span></div>'
             f'<div class="left-stat-row"><span class="left-stat-label">Shipping Mode</span><span class="left-stat-val">--</span></div>'
@@ -70,7 +128,7 @@ def render_shipment_summary_card(
             f'</div>',
             unsafe_allow_html=True,
         )
-        return STATUS_MODERATE
+        return STATUS_MODERATE, 500
 
     weather_info = {"available": False, "precip": None, "wind": None, "temp_c": None, "condition": "UNAVAILABLE"}
     weather_pct = 0.0
@@ -97,7 +155,6 @@ def render_shipment_summary_card(
     if current_pred:
         active_total_pct = round(current_pred["risk_score_pct"], 1)
         active_status = current_pred["status"]
-        total_display = "Infeasible" if not current_pred["feasible"] else f"{active_total_pct:.0f}% (estimate)"
         total_color = STATUS_COLORS[active_status]
         status_badge = f'<span class="{STATUS_TAG_CLASS[active_status]}">{active_status}</span>'
         gauge = gauge_html(
@@ -109,7 +166,6 @@ def render_shipment_summary_card(
     else:
         active_total_pct = 0.0
         active_status = STATUS_MODERATE
-        total_display = "Pending"
         total_color = TEXT_SUB
         status_badge = '<span class="tag-mod">READY TO SCORE</span>'
         gauge = gauge_html("Ready", "press Run", 0, TEXT_SUB)
@@ -139,15 +195,10 @@ def render_shipment_summary_card(
         worst_text = avg_text = temp_text = "n/a"
 
     penalty_text = "Unavailable" if (current_pred and not weather_info["available"]) else f"+{weather_pct:.1f} pts"
-    route_penalty_text = "--"
     days_text = "--"
     min_needed_days = int(current_days)
     if current_pred:
         min_needed_days = int(current_pred.get("min_days", current_pred.get("days_needed", current_days)))
-        if current_pred["feasible"]:
-            route_penalty_text = f"+{current_pred['route_penalty_pct']:.0f} pts"
-        else:
-            route_penalty_text = "Infeasible"
         if current_pred["days_short"] > 0:
             days_text = (
                 f"{min_needed_days} d needed · {current_pred['days_short']} d short of your {current_days} d"
@@ -155,13 +206,6 @@ def render_shipment_summary_card(
         else:
             spare = current_days - min_needed_days
             days_text = f"{min_needed_days} d needed · {spare} d to spare" if spare else f"{min_needed_days} d needed · no spare"
-
-        if weather_info["available"]:
-            weather_note = f"Route {current_pred['route_penalty_pct']:.0f} pts + Weather {weather_pct:.1f} pts"
-        else:
-            weather_note = f"Route {current_pred['route_penalty_pct']:.0f} pts + Weather N/A"
-    else:
-        weather_note = "--"
 
     mode_text = current_mode
 
@@ -233,11 +277,8 @@ def render_shipment_summary_card(
         f'</div>'
         f'{gauge}'
         f'{action_html}'
-        f'<div class="left-stat-row"><span class="left-stat-label">Delay Risk (estimate)</span><span class="left-stat-val" style="color: {total_color};">{total_display}</span></div>'
         f'<div class="left-stat-row"><span class="left-stat-label">Weather Penalty (route avg)</span><span class="left-stat-val" style="color: {CRIT_TEXT if weather_pct > 0 else TEXT_MAIN};">{penalty_text}</span></div>'
-        f'<div class="left-stat-row"><span class="left-stat-label">Window Risk</span><span class="left-stat-val">{route_penalty_text}</span></div>'
         f'<div class="left-stat-row"><span class="left-stat-label">Days Needed</span><span class="left-stat-val">{days_text}</span></div>'
-        f'<div class="left-stat-row"><span class="left-stat-label">Penalty Split</span><span class="left-stat-val">{weather_note}</span></div>'
         f'<div class="left-stat-row"><span class="left-stat-label">Route Distance</span><span class="left-stat-val">{route_km:,.0f} km ({route_note})</span></div>'
         f'<div class="left-stat-row"><span class="left-stat-label">Shipping Mode</span><span class="left-stat-val">{mode_text}</span></div>'
         f'<div class="left-stat-row"><span class="left-stat-label">Weather Window</span><span class="left-stat-val">{window_text}</span></div>'
@@ -292,7 +333,15 @@ def render_shipment_summary_card(
                 )
                 st.rerun()
 
-    return active_status
+    map_height = _estimate_map_height(
+        active_hub_rec=active_hub_rec,
+        current_days=current_days,
+        current_pred=current_pred,
+        current_what_if=current_what_if,
+        active_status=active_status,
+        min_needed_days=min_needed_days,
+    )
+    return active_status, map_height
 
 
 def render_simulator_page(
@@ -309,7 +358,7 @@ def render_simulator_page(
 ):
     left_col, right_col = st.columns([1.15, 2.35], gap="medium")
     with left_col:
-        current_status = render_shipment_summary_card(
+        current_status, map_height = render_shipment_summary_card(
             active_hub,
             committed_days,
             shipping_mode,
@@ -323,4 +372,5 @@ def render_simulator_page(
         )
     with right_col:
         deck = get_map_deck(active_hub, current_status, prediction is not None)
-        st.pydeck_chart(deck, width="stretch", height=540)
+        st.pydeck_chart(deck, width="stretch", height=map_height)
+        _render_map_footer(active_hub, committed_days, prediction, dispatch_date)
