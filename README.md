@@ -37,6 +37,7 @@ Quantity, sales and price are accepted for the dashboard's order-value and SLA-e
 
 - **Decoupled architecture:** the FastAPI backend (`POST /predict`, `POST /predict/batch`) is independent of the Streamlit UI, with strict Pydantic request and response schemas.
 - **Route weather:** the API fetches road routes (OSRM), samples points along each route, dates each point by spreading the route evenly over the scheduled transit days, and takes the Open-Meteo forecast for each point and day. Each point-day gets a rule-based penalty, averaged per route and then across routes. The worst point is reported too.
+- **Snow label:** a route point is labelled SNOW (❄️ in the dashboard) when its forecast maximum temperature is 2 °C or below and it has at least 1 mm of precipitation. Snow is a label only: the penalty treats the precipitation as it does rain.
 - **Dispatch date:** the weather window starts on a chosen dispatch date (default today) and must end within 15 days from today, the forecast range.
 - **Root-cause attribution:** the score is split into a window risk (route, mode and terrain) and a weather penalty (rain, wind and heat), each shown in points.
 - **Infeasible windows and recommended days:** a window that is far too short is flagged instead of scored, with the days the route needs.
@@ -309,6 +310,8 @@ Adding more legitimate columns does not help. Scores near 0.99 appear only when 
 - OSRM and Nominatim are public services that can be slow or rate limited. When routing fails a straight-line estimate is used, and the response says so.
 - Same Day cannot cover long corridors realistically; it is not restricted by distance yet.
 - Terrain is set per state, not from elevation.
+- Snow is detected from the daily maximum temperature and precipitation, and has no separate penalty rule.
+- Destination hubs cover 28 states plus Jammu and Kashmir (Srinagar and Jammu). Ladakh and the other union territories are not included.
 
 ## Roadmap
 

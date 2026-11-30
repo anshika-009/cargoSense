@@ -22,6 +22,23 @@ from dashboard.theme import (
 from core.weather_utils import condition_label
 
 
+def gauge_html(value_text, sub_text, pct, color):
+    sweep = max(0.0, min(float(pct), 100.0)) * 3.6
+    value_size = 30 if len(value_text) <= 5 else 20
+    return (
+        '<div style="display:flex; justify-content:center; margin:6px 0 14px;">'
+        '<div style="position:relative; width:150px; height:150px;">'
+        f'<div style="width:150px; height:150px; border-radius:50%; '
+        f'background:conic-gradient({color} {sweep:.1f}deg, rgba(128,128,128,0.25) 0); '
+        '-webkit-mask:radial-gradient(farthest-side, transparent calc(100% - 16px), #000 calc(100% - 15px)); '
+        'mask:radial-gradient(farthest-side, transparent calc(100% - 16px), #000 calc(100% - 15px));"></div>'
+        '<div style="position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center;">'
+        f'<div style="font-size:{value_size}px; font-weight:800; color:{color}; line-height:1.1;">{value_text}</div>'
+        f'<div style="font-size:11.5px; opacity:0.75;">{sub_text}</div>'
+        '</div></div></div>'
+    )
+
+
 def render_shipment_summary_card(
     active_hub_rec,
     current_days,
@@ -42,13 +59,14 @@ def render_shipment_summary_card(
             f'<span class="tag-mod">Awaiting Selection</span>'
             f'</div>'
             f'<div class="left-summary-route" style="color: {TEXT_SUB};">From {ORIGIN_HUB} → Select Destination</div>'
+            f'{gauge_html("--", "no score yet", 0, TEXT_SUB)}'
             f'<div class="left-stat-row"><span class="left-stat-label">Delay Risk (estimate)</span><span class="left-stat-val">--</span></div>'
             f'<div class="left-stat-row"><span class="left-stat-label">Weather Penalty (route avg)</span><span class="left-stat-val">--</span></div>'
             f'<div class="left-stat-row"><span class="left-stat-label">Route Distance</span><span class="left-stat-val">--</span></div>'
             f'<div class="left-stat-row"><span class="left-stat-label">Shipping Mode</span><span class="left-stat-val">--</span></div>'
             f'<div class="left-stat-row"><span class="left-stat-label">Worst Conditions</span><span class="left-stat-val">--</span></div>'
             f'<div class="left-stat-row"><span class="left-stat-label">Est. Arrival</span><span class="left-stat-val">--</span></div>'
-            f'<div class="left-advisory">Select a <strong>Destination State</strong> and <strong>Destination City</strong> above, then click <strong>Run Risk Assessment</strong>.</div>'
+            f'<div class="left-advisory">Choose a <strong>Destination State</strong> and <strong>Destination City</strong> above, then press <strong>Run Risk Assessment</strong>.</div>'
             f'</div>',
             unsafe_allow_html=True,
         )
@@ -68,6 +86,7 @@ def render_shipment_summary_card(
                 condition=condition_label(
                     route_values["worst_precip_mm"] or 0.0,
                     route_values["worst_wind_kmh"] or 0.0,
+                    route_values.get("worst_temp_c"),
                 ),
             )
         else:
@@ -81,12 +100,19 @@ def render_shipment_summary_card(
         total_display = "Infeasible" if not current_pred["feasible"] else f"{active_total_pct:.0f}% (estimate)"
         total_color = STATUS_COLORS[active_status]
         status_badge = f'<span class="{STATUS_TAG_CLASS[active_status]}">{active_status}</span>'
+        gauge = gauge_html(
+            "Infeasible" if not current_pred["feasible"] else f"{active_total_pct:.0f}",
+            "window too short" if not current_pred["feasible"] else "risk points",
+            active_total_pct,
+            total_color,
+        )
     else:
         active_total_pct = 0.0
         active_status = STATUS_MODERATE
         total_display = "Pending"
         total_color = TEXT_SUB
         status_badge = '<span class="tag-mod">READY TO SCORE</span>'
+        gauge = gauge_html("Ready", "press Run", 0, TEXT_SUB)
 
     if current_pred:
         arrival_text = date.fromisoformat(str(current_pred["weather_arrival_date"])).strftime("%d %b %Y")
@@ -159,6 +185,21 @@ def render_shipment_summary_card(
 
     target_days = min(max(min_needed_days, int(current_days) + 1), MAX_WINDOW_DAYS)
 
+    action_html = ""
+    if current_pred:
+        if not current_pred["feasible"]:
+            action_text = f"Window too short. Use at least {min_needed_days} days."
+        elif current_pred["days_short"] > 0:
+            action_text = f"{current_pred['days_short']} day(s) short. Try {target_days} days or a faster mode."
+        elif active_status == STATUS_STABLE:
+            action_text = "Window covers the route. No action needed."
+        else:
+            action_text = "Window is tight. A longer window or a faster mode lowers the risk."
+        action_html = (
+            f'<div style="border-left:4px solid {total_color}; background:rgba(128,128,128,0.10); '
+            f'padding:8px 12px; border-radius:6px; font-size:13px; font-weight:700; margin:0 0 10px;">{action_text}</div>'
+        )
+
     what_if_html = ""
     if current_pred and current_what_if:
         before = "infeasible" if not current_pred["feasible"] else f"{active_total_pct:.0f}%"
@@ -190,6 +231,8 @@ def render_shipment_summary_card(
         f'<div class="left-summary-route">'
         f'Delhi HQ → {active_hub_rec["city"]}, {active_hub_rec["state"]} · {current_days}d window'
         f'</div>'
+        f'{gauge}'
+        f'{action_html}'
         f'<div class="left-stat-row"><span class="left-stat-label">Delay Risk (estimate)</span><span class="left-stat-val" style="color: {total_color};">{total_display}</span></div>'
         f'<div class="left-stat-row"><span class="left-stat-label">Weather Penalty (route avg)</span><span class="left-stat-val" style="color: {CRIT_TEXT if weather_pct > 0 else TEXT_MAIN};">{penalty_text}</span></div>'
         f'<div class="left-stat-row"><span class="left-stat-label">Window Risk</span><span class="left-stat-val">{route_penalty_text}</span></div>'

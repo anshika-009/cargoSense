@@ -1,5 +1,5 @@
 """CargoSense | states_cities.py
-Purpose: the 28 Indian states, their destination cities and coordinates, plus geodesic distance
+Purpose: the 28 Indian states plus Jammu and Kashmir, their destination cities and coordinates, plus geodesic distance
 from Delhi HQ. Holds no weather or risk values; those come from the API.
 Used by: app.py.
 """
@@ -103,6 +103,18 @@ INDIA_STATES_CITIES = {
             "city": "Shimla",
             "coords": [77.1734, 31.1048],
             "label_pos": [44, -6],
+        },
+    ],
+    "Jammu and Kashmir": [
+        {
+            "city": "Srinagar",
+            "coords": [74.7973, 34.0837],
+            "label_pos": [46, -6],
+        },
+        {
+            "city": "Jammu",
+            "coords": [74.8570, 32.7266],
+            "label_pos": [-40, 4],
         },
     ],
     "Jharkhand": [
@@ -339,5 +351,5 @@ def _all_city_records():
 
 
 def get_all_city_records():
-    """Return a flat list of all state+city corridor records across all 28 states (built once, then reused)."""
+    """Return a flat list of all state+city corridor records across all 29 states and territories (built once, then reused)."""
     return list(_all_city_records())

@@ -47,9 +47,9 @@ class DeckCacheTests(unittest.TestCase):
 
     def test_city_records_are_built_once_but_copies_are_safe(self):
         a, b = get_all_city_records(), get_all_city_records()
-        self.assertEqual(len(a), 46)
+        self.assertEqual(len(a), 48)
         a.pop()
-        self.assertEqual(len(b), 46)
+        self.assertEqual(len(b), 48)
 
 
 if __name__ == "__main__":

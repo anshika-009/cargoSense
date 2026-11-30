@@ -69,6 +69,7 @@ class WeatherValues(BaseModel):
     worst_lon: Optional[float]
     worst_precip_mm: Optional[float]
     worst_wind_kmh: Optional[float]
+    worst_temp_c: Optional[float] = None
 
 
 class PredictResponse(BaseModel):
@@ -167,6 +168,7 @@ def weather_values(result):
         worst_lon=worst.get("lon"),
         worst_precip_mm=worst.get("precip_mm"),
         worst_wind_kmh=worst.get("wind_kmh"),
+        worst_temp_c=worst.get("temp_c"),
     )
 
 

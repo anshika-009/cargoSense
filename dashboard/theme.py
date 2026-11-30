@@ -97,7 +97,9 @@ def format_weather_condition(condition_text, precip_mm=0.0, wind_kmh=0.0) -> str
     upper_cond = (condition_text or "").upper()
     if upper_cond == "UNAVAILABLE":
         return "Forecast unavailable"
-    if "STORM" in upper_cond or "THUNDER" in upper_cond or (precip_mm >= 24.0 and wind_kmh >= 35.0):
+    if "SNOW" in upper_cond:
+        emoji = "❄️"
+    elif "STORM" in upper_cond or "THUNDER" in upper_cond or (precip_mm >= 24.0 and wind_kmh >= 35.0):
         emoji = "⛈️"
     elif "RAIN" in upper_cond or precip_mm > 5.0:
         emoji = "🌧️"
