@@ -97,7 +97,7 @@ ml/                   offline ML study
   inference.py        model loading and scoring
   model_training.py   training and evaluation
   EDA.py              exploratory analysis
-  experiments/        accuracy experiments, leakage demo, weather diagnostics
+  experiments/        accuracy experiments, leakage demo, weather diagnostics, XGBoost tuning study
 models/               model files, defaults.json, metrics.json, experiments.json
 reports/              eda_output.txt, training_output.txt, leakage_demo.txt
 scripts/
@@ -146,6 +146,7 @@ To repeat the ML study (needs `pip install -r requirements-ml.txt` and the DataC
 python -m ml.model_training --cv
 python -m ml.experiments.improve_model
 python -m ml.experiments.leakage_demo
+python -m ml.experiments.tune_xgb --quick   # tuning study; drop --quick for the full run (pip install optuna is optional)
 ```
 
 No API keys are needed. Open-Meteo, OSRM and Nominatim are free public services with usage limits, so avoid rapid repeated requests. Geocoding results are cached in memory. See `docs/DEMO.md` for the demo script and the backup plan.
