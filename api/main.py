@@ -2,11 +2,12 @@
 CargoSense | api/main.py
 Purpose: serve POST /predict. The risk score is a planning estimate built from rules: how many days the route
 needs (road distance, shipping mode, terrain) against the days promised, plus a weather penalty for conditions
-along the route. There is no ML base risk: the model was trained on non-Indian orders and could not see the
-destination. A window that needs far more days than promised is returned as infeasible (feasible is false, the
+along the route. The XGBoost late-delivery probability is returned beside the score as ml_base_risk_pct (reference only, not
+added to the score or the status; it depends only on the shipping mode, and the dispatch hour for Same Day).
+A window that needs far more days than promised is returned as infeasible (feasible is false, the
 status is INFEASIBLE WINDOW and the score is pinned at the scale's maximum).
 Input: order fields, destination (city, optional state or coordinates), optional dispatch date.
-Output: risk score, status, days needed and days short, window risk, weather penalty and its split, road distance,
+Output: risk score, status, ML base risk (reference only), days needed and days short, window risk, weather penalty and its split, road distance,
 weather values, availability.
 Notes: if weather cannot be fetched the weather penalty is 0 and weather_available is False. The road distance
 comes from OSRM when it answers; otherwise it is estimated from the straight-line distance and road_source
@@ -21,6 +22,7 @@ Hubs are processed by a few worker threads; outbound requests are throttled and 
 Run: uvicorn api.main:app --reload
 """
 from concurrent.futures import ThreadPoolExecutor
+from functools import lru_cache
 from datetime import date, datetime
 from typing import List, Literal, Optional
 from zoneinfo import ZoneInfo
@@ -38,6 +40,35 @@ BATCH_WORKERS = 8
 ModeName = Literal["Standard Class", "Second Class", "First Class", "Same Day"]
 
 
+@lru_cache(maxsize=1)
+def load_ml():
+    """Load the XGBoost model once. Returns (artifacts, None) or (None, reason) when it cannot be loaded."""
+    try:
+        from ml import inference
+
+        model, columns, defaults = inference.load_artifacts()
+    except Exception as error:  # xgboost missing, model file missing or unreadable
+        return None, f"{type(error).__name__}: {error}"
+    return {"inference": inference, "model": model, "columns": columns, "defaults": defaults}, None
+
+
+def ml_base_risk(mode, hour=None):
+    """The model's late probability (percent) for the shipping mode. Reference only: never part of the score."""
+    loaded, reason = load_ml()
+    if loaded is None:
+        return {"available": False, "pct": None, "reason": reason, "model": None}
+    try:
+        inference = loaded["inference"]
+        pct = inference.base_risk_for_mode(loaded["model"], loaded["columns"], loaded["defaults"], mode, hour)
+    except Exception as error:
+        return {"available": False, "pct": None, "reason": f"{type(error).__name__}: {error}", "model": None}
+    return {"available": True, "pct": pct, "reason": None, "model": inference.model_file()}
+
+
+def dispatch_hour_or_now(hour):
+    return hour if hour is not None else datetime.now(INDIA_TZ).hour
+
+
 class PredictRequest(BaseModel):
     order_quantity: int = Field(ge=1)
     sales_per_customer: float = Field(ge=0, description="INR. Not used by the score")
@@ -52,6 +83,9 @@ class PredictRequest(BaseModel):
     destination_lon: Optional[float] = Field(default=None, ge=-180, le=180)
     origin_hub: str = "Delhi Hub (North HQ)"
     dispatch_date: Optional[date] = Field(default=None, description="Defaults to today")
+    dispatch_hour: Optional[int] = Field(
+        default=None, ge=0, le=23, description="0 to 23, India time. Defaults to now. Only moves the Same Day ML base risk"
+    )
 
     @model_validator(mode="after")
     def coordinates_come_together(self):
@@ -81,6 +115,12 @@ class PredictResponse(BaseModel):
     weather_heat_pct: float
     weather_worst_penalty_pct: float
     route_penalty_pct: float
+    ml_base_risk_pct: Optional[float] = Field(
+        default=None, description="XGBoost late probability for the mode, DataCo data. Reference only, not in the score"
+    )
+    ml_available: bool = False
+    ml_reason: Optional[str] = None
+    ml_model: Optional[str] = None
     days_needed: float
     min_days: int
     days_short: int
@@ -124,6 +164,7 @@ class BatchRequest(BaseModel):
     hubs: List[Hub] = Field(min_length=1, max_length=MAX_BATCH_HUBS)
     origin_hub: str = "Delhi Hub (North HQ)"
     dispatch_date: Optional[date] = Field(default=None, description="Defaults to today")
+    dispatch_hour: Optional[int] = Field(default=None, ge=0, le=23, description="0 to 23, India time. Defaults to now")
 
 
 class BatchItem(BaseModel):
@@ -177,7 +218,7 @@ def health():
     return {"status": "ok"}
 
 
-def run_prediction(mode, destination, state, days, dispatch_date, route_options=None):
+def run_prediction(mode, destination, state, days, dispatch_date, route_options=None, ml=None, hour=None):
     weather = route_weather.get_route_weather(geo_utils.ORIGIN_COORDS, destination, days, dispatch_date)
     distance = geo_utils.distance_km(geo_utils.ORIGIN_COORDS, destination)
     road_km = weather["road_km"]
@@ -187,6 +228,7 @@ def run_prediction(mode, destination, state, days, dispatch_date, route_options=
     score = scoring.risk_score(weather["penalty_mean"], route["total"], route["feasible"])
     split = weather["penalty_split"]
     rule = mode_rule(mode)
+    ml = ml or ml_base_risk(mode, dispatch_hour_or_now(hour))
     return dict(
         risk_score_pct=score,
         status=scoring.status_from_risk(score, route["feasible"]),
@@ -196,6 +238,10 @@ def run_prediction(mode, destination, state, days, dispatch_date, route_options=
         weather_heat_pct=split["heat"],
         weather_worst_penalty_pct=weather["penalty_worst"],
         route_penalty_pct=route["total"],
+        ml_base_risk_pct=ml["pct"],
+        ml_available=ml["available"],
+        ml_reason=ml["reason"],
+        ml_model=ml["model"],
         days_needed=route["days_needed"],
         min_days=route["min_days"],
         days_short=route["days_short"],
@@ -229,6 +275,7 @@ def predict(req: PredictRequest):
             req.destination_state,
             req.scheduled_shipping_days,
             req.dispatch_date,
+            hour=req.dispatch_hour,
         )
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error))
@@ -241,7 +288,7 @@ def hub_days(distance, common_days, max_days, mode, state=None, road_km=None):
     return recommended, min(recommended, max_days), recommended > max_days
 
 
-def score_hub(req, hub, dispatch, max_days):
+def score_hub(req, hub, dispatch, max_days, ml):
     destination = (hub.lat, hub.lon)
     distance = geo_utils.distance_km(geo_utils.ORIGIN_COORDS, destination)
     options, _source = route_weather.fetch_route_options(geo_utils.ORIGIN_COORDS, destination)
@@ -261,7 +308,7 @@ def score_hub(req, hub, dispatch, max_days):
     }
     try:
         item["result"] = run_prediction(
-            req.shipping_mode, destination, hub.state, days, dispatch, route_options=options
+            req.shipping_mode, destination, hub.state, days, dispatch, route_options=options, ml=ml
         )
         item["ok"] = True
     except ValueError as error:
@@ -279,8 +326,9 @@ def predict_batch(req: BatchRequest):
         raise HTTPException(status_code=422, detail=str(error))
     max_days = route_weather.FORECAST_HORIZON_DAYS - (dispatch - today).days
     workers = min(BATCH_WORKERS, max(1, len(req.hubs)))
+    ml = ml_base_risk(req.shipping_mode, dispatch_hour_or_now(req.dispatch_hour))  # same for every hub
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        items = list(pool.map(lambda hub: score_hub(req, hub, dispatch, max_days), req.hubs))
+        items = list(pool.map(lambda hub: score_hub(req, hub, dispatch, max_days, ml), req.hubs))
     return {
         "as_of": datetime.now(INDIA_TZ).isoformat(timespec="seconds"),
         "dispatch_date": dispatch,

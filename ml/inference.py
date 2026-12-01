@@ -4,6 +4,9 @@ Purpose: load the trained model once and turn one order into a late-delivery ris
 Notes: the model is given each shipping mode's trained scheduled days (Same Day 0, First Class 1,
 Second Class 2, Standard Class 4), the only pairs in the training data. The user's transit window
 is used for the weather and the route penalty, not by the model.
+base_risk_for_mode() is what the API calls: the late probability for a shipping mode (and dispatch hour for Same
+Day). It deliberately leaves sales, quantity and price at the training medians, because the training data is in USD
+and the dashboard takes INR, so those fields cannot be fed to the model as they are.
 Used by: api/main.py. Kept free of web code so it can be tested on its own.
 """
 import json
@@ -34,8 +37,17 @@ def status_from_risk(total_pct):
     return STATUS_STABLE
 
 
+TUNED_MODEL = "tuned_xgb_model.json"  # written by ml.experiments.tune_xgb --save (the monotone model)
+FINAL_MODEL = "final_xgb_model.json"
+
+
+def model_file(models_dir=MODELS_DIR):
+    """The tuned monotone model when it has been saved, otherwise the final model."""
+    return TUNED_MODEL if (models_dir / TUNED_MODEL).exists() else FINAL_MODEL
+
+
 def load_artifacts(models_dir=MODELS_DIR):
-    json_path = models_dir / "final_xgb_model.json"
+    json_path = models_dir / model_file(models_dir)
     if json_path.exists():
         model = XGBClassifier()
         model.load_model(json_path)
@@ -72,3 +84,15 @@ def score_order(model, columns, defaults, order, weather_penalty_pct=0.0, route_
         "route_penalty_pct": float(route_penalty_pct),
         "status": status_from_risk(total_pct),
     }
+
+
+def base_risk_for_mode(model, columns, defaults, shipping_mode, dispatch_hour=None):
+    """Late probability in percent (0 to 100) for a shipping mode; the order fields stay at the training medians."""
+    order = {
+        "shipping_mode": shipping_mode,
+        "sales_per_customer": defaults["Sales per customer"],
+        "order_quantity": defaults["Order Item Quantity"],
+        "product_price": defaults["Order Item Product Price"],
+        "dispatch_hour": dispatch_hour if shipping_mode == "Same Day" else None,
+    }
+    return score_order(model, columns, defaults, order)["base_risk_pct"]

@@ -65,6 +65,21 @@ class ApiTests(unittest.TestCase):
         self.assertNotIn("base_risk_pct", data)
         self.assertNotIn("late_delivery_risk_prob", data)
 
+    def test_ml_base_risk_is_returned_but_not_in_the_score(self):
+        ml_on = {"available": True, "pct": 99.8, "reason": None, "model": "final_xgb_model.json"}
+        ml_off = {"available": False, "pct": None, "reason": "ImportError: no xgboost", "model": None}
+        with mock.patch.object(route_weather, "get_route_weather", return_value=fake_weather()):
+            with mock.patch.object(api, "ml_base_risk", return_value=ml_on):
+                on = self.post().json()
+            with mock.patch.object(api, "ml_base_risk", return_value=ml_off):
+                off = self.post().json()
+        self.assertEqual(on["ml_base_risk_pct"], 99.8)
+        self.assertTrue(on["ml_available"])
+        self.assertFalse(off["ml_available"])
+        self.assertIsNone(off["ml_base_risk_pct"])
+        self.assertEqual(on["risk_score_pct"], off["risk_score_pct"])
+        self.assertEqual(on["status"], off["status"])
+
     def test_status_comes_from_the_score_bands(self):
         from core import scoring
         with mock.patch.object(route_weather, "get_route_weather", return_value=fake_weather()):
