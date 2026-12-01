@@ -194,6 +194,13 @@ def render_shipment_summary_card(
     else:
         worst_text = avg_text = temp_text = "n/a"
 
+    if current_pred and current_pred.get("ml_available"):
+        ml_text = f'{current_pred["ml_base_risk_pct"]:.0f}% late · not in score'
+    elif current_pred:
+        ml_text = "Unavailable"
+    else:
+        ml_text = "--"
+
     penalty_text = "Unavailable" if (current_pred and not weather_info["available"]) else f"+{weather_pct:.1f} pts"
     days_text = "--"
     min_needed_days = int(current_days)
@@ -278,6 +285,7 @@ def render_shipment_summary_card(
         f'{gauge}'
         f'{action_html}'
         f'<div class="left-stat-row"><span class="left-stat-label">Weather Penalty (route avg)</span><span class="left-stat-val" style="color: {CRIT_TEXT if weather_pct > 0 else TEXT_MAIN};">{penalty_text}</span></div>'
+        f'<div class="left-stat-row"><span class="left-stat-label">ML Base Risk (DataCo, non-Indian data)</span><span class="left-stat-val">{ml_text}</span></div>'
         f'<div class="left-stat-row"><span class="left-stat-label">Days Needed</span><span class="left-stat-val">{days_text}</span></div>'
         f'<div class="left-stat-row"><span class="left-stat-label">Route Distance</span><span class="left-stat-val">{route_km:,.0f} km ({route_note})</span></div>'
         f'<div class="left-stat-row"><span class="left-stat-label">Shipping Mode</span><span class="left-stat-val">{mode_text}</span></div>'

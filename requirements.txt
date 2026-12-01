@@ -6,3 +6,6 @@ pandas
 pydeck
 requests
 geopy
+xgboost
+scikit-learn
+joblib
